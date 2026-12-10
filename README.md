@@ -8,11 +8,11 @@ Built for **Hackathon MDX 2026 · Life Powered by Tech · Live Better**.
 
 | Deliverable | Link |
 |---|---|
-| 📱 **Live app (test link)** | **https://hackathon-mdx-2026.vercel.app** |
+| 📱 **Live app (test link)** | **https://modrwa.pages.dev** (Cloudflare) · old: https://hackathon-mdx-2026.vercel.app |
 | 🎬 **Backup demo video (~2 min)** | [docs/demo-backup.mp4](docs/demo-backup.mp4) |
 | 📊 **Pitch slides (6)** | [team/p4-ai/slides/kot-delo-pitch.pptx](team/p4-ai/slides/kot-delo-pitch.pptx) |
 | 🧭 **Decision log (10 decisions, with times)** | [docs/DECISIONS.md](docs/DECISIONS.md) |
-| 📚 **Data sources** | [In the app at /sources](https://hackathon-mdx-2026.vercel.app/sources) · [README section](#data-sources) |
+| 📚 **Data sources** | [In the app at /sources](https://modrwa.pages.dev/sources) · [README section](#data-sources) |
 | 🤖 **AI tools used** | [README section](#ai-tools-used) |
 | 🃏 **Surprise card** | [README section](#surprise-card) |
 | 🛠️ **How to run** | [README section](#how-to-run) |
@@ -115,7 +115,7 @@ All collected Fri 13 Nov 2026.
 - **Demo data:** seeded reports flagged `is_demo = true` in the database (see "What is demo, not real"). They are NOT real neighbour reports.
 
 ## Stack
-Next.js App Router + TypeScript + Tailwind + shadcn/ui · Supabase (Postgres + Realtime + Auth) · Leaflet + OpenStreetMap · Vercel. Mobile-first, with responsive checks from 320px through desktop. The tanker is tracked by the driver's phone (`/driver`, geolocation + Wake Lock), not hardware.
+Next.js App Router + TypeScript + Tailwind + shadcn/ui · Supabase (Postgres + Realtime + Auth) · Leaflet + OpenStreetMap · Cloudflare Workers (via OpenNext). Mobile-first, with responsive checks from 320px through desktop. The tanker is tracked by the driver's phone (`/driver`, geolocation + Wake Lock), not hardware.
 
 ## AI tools used
 - Claude Code (Anthropic) — planning, code generation, review
@@ -142,6 +142,15 @@ Reports and requests are stored by street, never by house or person. A complaint
 4. `npm run load-data` loads the CSVs from `data/`. `npm run seed-demo` adds the demo reports.
 5. `npm run dev`, then open http://localhost:3000
 6. Self-checks: `npx tsx lib/queries.ts`, `npx tsx lib/eta.ts`, `npx tsx components/ops/rules.ts`.
+
+## Deploy (Cloudflare)
+1. `npx wrangler login` (once).
+2. `npm run preview` builds and runs the app locally on the Workers runtime (http://localhost:8787). It needs a `.dev.vars` file with the same keys as `.env.local` (git-ignored).
+3. `npm run deploy` builds and publishes to https://modelo.dwarkatusharsingh1.workers.dev. The `NEXT_PUBLIC_*` keys are baked in at build time from `.env.local`.
+4. Server-only secrets, set once: `npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY`. Optional: `DRIVER_ACCESS_CODE` and `OPS_ACCESS_CODE` (without them the demo codes work, because `wrangler.jsonc` sets `KD_DEMO_ACCESS=1`).
+5. https://modrwa.pages.dev is a Cloudflare Pages front door (`cloudflare-pages/`) that hands every request to the `modelo` worker, so `npm run deploy` updates it too. Only if `cloudflare-pages/` changes: `cd cloudflare-pages && npx wrangler pages deploy --branch main`.
+
+Config: `wrangler.jsonc` (worker name `modelo`) and `open-next.config.ts`. Pre-rendered pages are served from the build output, because `/` and `/resident` read `data/*.csv` at build time and Workers have no filesystem.
 
 ## Team
 See `team/` for per-person notes, `docs/DECISIONS.md` for decisions and times, `docs/PLAYBOOK.md` for how we work.

@@ -1,9 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  // cacheComponents / partialPrefetching are off: nothing uses "use cache", and OpenNext on Cloudflare
+  // hangs every page with them on (https://github.com/opennextjs/opennextjs-cloudflare/pull/1318).
   turbopack: {
     rules: {
       "*.css": {

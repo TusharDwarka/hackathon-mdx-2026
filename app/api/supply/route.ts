@@ -1,9 +1,11 @@
 // GET /api/supply  P5's data/supply_rules.csv for every locality, as compact JSON.
-// No request data is read, so with cacheComponents this GET is prerendered at build time: the CSV is read on
-// the build machine, never at request time. basis: locality_notice > regional_timetable > unknown (never guessed).
+// force-static: prerendered at build time, so the CSV is read on the build machine, never at request time
+// (Cloudflare Workers have no filesystem). basis: locality_notice > regional_timetable > unknown (never guessed).
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseCsv } from "@/components/home/public-data";
+
+export const dynamic = "force-static";
 
 export type SupplyBasis = "locality_notice" | "regional_timetable" | "unknown";
 /** l locality, d district, r region, f frequency (daily | every_2_days | ""), s/e start/end "HH:MM", u source url, sd source date, b basis. */
