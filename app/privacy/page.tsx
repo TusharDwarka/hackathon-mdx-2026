@@ -52,7 +52,7 @@ const BLOCKS: Block[] = [
 
 export default function Privacy() {
   return (
-    <main className="mx-auto w-full max-w-md px-4 pt-5 pb-10">
+    <main className="mx-auto w-full max-w-md px-4 pt-5 pb-10 md:max-w-3xl lg:px-8 lg:pt-8">
       <PageHeader eyebrow="Stored by street, never by person" title="Privacy and terms" />
       <p className="mt-3 text-sm text-muted-foreground">By using Kot Delo? you agree to what is written on this page. Last updated 14 Nov 2026.</p>
       <ul className="mt-6 flex flex-col gap-3">
