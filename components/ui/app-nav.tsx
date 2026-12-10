@@ -46,16 +46,15 @@ const BARE = ["/", "/login"]; // full-width pages with their own header
 export function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const stored = useSyncExternalStore(noSubscribe, readRole, () => null);
-  if (BARE.includes(path)) return <div className="phone mx-auto w-full max-w-md">{children}</div>; // phone-width too, no nav
+  if (BARE.includes(path)) return <>{children}</>;
   const role: Role = stored === "ops" ? "ops" : path.startsWith("/driver") ? "driver" : path.startsWith("/resident") ? "resident" : (stored ?? "resident");
   return (
-    // .phone: app screens are phone-only, a centred phone-width column on a laptop (see app/globals.css).
-    <div className="phone contents">
+    <>
       <Suspense fallback={<Nav role={role} path={path} tab={null} />}>
         <NavWithTab role={role} path={path} />
       </Suspense>
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col pb-(--nav-h) lg:pl-(--side-w)">{children}</div>
-    </div>
+      <div className="flex min-h-dvh flex-col pb-(--nav-h) lg:pl-(--side-w)">{children}</div>
+    </>
   );
 }
 
@@ -73,7 +72,7 @@ function Nav({ role, path, tab }: { role: Role; path: string; tab: string | null
   return (
     <>
       {/* From 1024px: the blue sidebar. */}
-      <aside aria-label="Main" className="wave-panel fixed inset-y-0 left-0 z-[1100] hidden w-(--side-w) flex-col overflow-hidden lg:flex">
+      <aside aria-label="Main" className="wave-panel fixed inset-y-0 left-0 z-[1100] hidden w-(--side-w) flex-col overflow-x-hidden overflow-y-auto [scrollbar-width:none] lg:flex">
         <SideWaves />
         <Link href="/" className="relative px-6 pt-7">
           <Logo />
