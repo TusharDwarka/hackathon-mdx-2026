@@ -1,5 +1,102 @@
 # HANDOFF (p3-backend)
 
+## Notices keep themselves current (Sat 14 Nov, P3) — feat/data
+The notices feed no longer needs anyone to run the scraper.
+- **How:** `GET /api/notices/feed` answers as before, then (after the response) starts one scrape of CWA / GIS / news if this server has not run one for 3 h. New and changed notices are upserted into `notices`; a notice already stored with the same text is skipped, so there is no repeated AI call.
+- **New route:** `GET /api/notices/refresh` runs the same scrape and answers `{found, updated, ai_read, ran_at}` or `{skipped: true}`. `?force=1` shortens the 3 h spacing to 5 min.
+- **Files:** `app/api/_lib/notice-scrape.ts` (the scraper core, moved out of the script), `app/api/_lib/notice-refresh.ts`, `app/api/notices/refresh/route.ts`. `scripts/scrape-notices.ts` uses the same core and still writes the cache file.
+- **Tested:** `npx tsc --noEmit`, eslint and `npm run build` pass. On `next start` with the real database: refresh answered `{"found":6,"updated":0,"ai_read":0}` in 4 s; after a feed call, refresh answered `{"skipped":true}` (the feed had started the run).
+
+### Needs from others
+- **P1:** set `ANTHROPIC_API_KEY` on Vercel. Without it the refresh still runs but every notice is read by the rule reader (`ai_extracted: false`): today all 7 stored notices are rule-read. With the key, the next refresh re-reads them with the AI.
+- **Another AI instead of Claude:** set `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL` (any OpenAI-compatible chat API: Gemini, Groq, OpenRouter, OpenAI...). Used only when `ANTHROPIC_API_KEY` is not set. Text only, the notice PDF is not sent. Tested against a local fake server, not against a real provider. **P4 / P2:** the ops label "Read by AI (Claude)" and the `/sources` line name Claude; reword them if another AI is used. **P5:** list that AI in the README.
+- **P1 (optional, `vercel.json` is yours):** a daily cron on `/api/notices/refresh` keeps notices current even when nobody opens the app: `"crons": [{ "path": "/api/notices/refresh", "schedule": "0 2 * * *" }]`.
+- **Not automatic yet:** the timetable (`data/schedule.csv`, ends 13 Dec) and reservoir levels (typed from news articles, no structured source) still need `npm run load-data`.
+
+## Needs from others: decision log (Sat 14 Nov, P3)
+- **P1:** `team/p3-backend/DECISIONS-PROPOSAL.md` is a 10-row replacement for `docs/DECISIONS.md` (the current one has 16 rows, the rules ask for 5 to 10, and six rows have no clock time). Copy the table over if you agree. Row 10 (surprise card) is not filled: the constraint is not written anywhere in the repo. The proposal also flags the English-only rule against the Sat 02:38 EN/FR/Kreol switch.
+
+## V6 (Sat 14 Nov, P3) — duplicate streets fix, feat/data
+Live bug from the Sat 02:00 test: every Vacoas street exists twice (ids 1-21 and 22-42). Cause: `scripts/load-data.ts` did "delete all streets, insert all streets" and ignored the delete error. Once a report pointed at a street the delete failed silently and every street was inserted again.
+
+### For P1 (run before the demo, in this order)
+1. Run `sql/v6.sql` in the Supabase SQL editor (after v5). It merges each duplicate street into the oldest copy, re-points reports, requests, round_stops, complaints and session_actions, drops the second stop a round got for the same street, removes duplicate schedule slots, and adds unique keys on streets (area_id, name) and schedule (area_id, day, start_time, end_time). Safe to re-run.
+2. `npm run load-data`. Streets are now UPSERTED on (area_id, name): no delete, no copies, coordinates and order refreshed in place. Expect "... streets (0 new, N updated, 0 ... kept)". Without v6 the loader still never duplicates (it inserts only missing streets) and tells you to run v6.
+3. End the stale active Round 4 (test report item 3). Not done by v6 on purpose: it only touches duplicates.
+
+### How to test
+- `npm i --no-save @electric-sql/pglite && npx tsx scripts/test-sql.ts` prints `sql ok`. The new v6 block recreates the two-copies bug, applies v6 twice, and checks the merge, the re-pointing, one stop per street per round, the refused duplicate and the upsert.
+- `npx tsc --noEmit` and `npx eslint scripts/load-data.ts scripts/test-sql.ts` pass.
+
+
+### Notice reader: nested locality names (same day)
+- Bug from the Sat 02:00 test: the rule reader found "Bassin" inside "Beau Bassin". The data has 19 such pairs (Choisy / Mon Choisy, Bel Air / Grand Bel Air, Beau Bassin / Beau Bassin-Rose Hill...).
+- Fix: `localitiesInText(text, known)` in `lib/queries.ts` matches the longest names first and never reuses text already covered by a longer match. A short name still counts where it stands alone. `extractNoticeRules` uses it; same signature, same output shape. The AI path is unchanged (its localities are validated by exact folded name, not by searching the text).
+- Test: `npx tsx lib/queries.ts` prints `queries ok` (3 new checks).
+
+### ETA copy (same day, touches P4 files: lib/eta.ts, app/map/page.tsx)
+- Bug from the Sat 02:00 test: the map said "about 0 min" when the truck was within ~170 m of the stop (the 20 km/h rule rounds to 0).
+- Fix: `etaLabel(minutes)` in `lib/eta.ts` returns "arriving now" under 1 min, else "about N min". The map line uses it; `etaMinutes` is unchanged. Self-check `npx tsx lib/eta.ts` prints `eta ok` (3 new asserts).
+- P4: two-line change in your folder, done on feat/data because the tester asked for it before freeze. Shout if you want it moved.
+- P2: the text walker in `components/ui/i18n.tsx` has no entry for "arriving now"; it stays English (English-only rule), add a key if you translate the map.
+
+### Ops tile "Waiting for a tanker: 40 L" (same day, touches P4 file: components/ops/Overview.tsx)
+- Bug from the Sat 02:00 test: the tile summed the demo 20 L per request. Contract V5: residents never choose litres, ops demand = households (waiting requests).
+- Fix: the tile now reads "N households" with "M streets" under it. Capacity stays an ops choice per load in Dispatch. No other file changed.
+- P4: three-line change in your folder, done on feat/data before freeze at the tester's request.
+
+## V5 (docs/SPLIT-V5.md, P3) — feat/data, commits fc3aa0d, ca917c8, 811cbc3, 709e8a5
+Shapes are in `lib/queries.ts` (import types from `@/lib/queries`). Every new route answers without a database (`demo: true`).
+
+### For P1
+- Run `sql/v5.sql` once (after v3 and v4). It is safe to re-run. Then turn on Email auth and turn off "Confirm email".
+- Set `ANTHROPIC_API_KEY` on Vercel. Then run the scraper once with it: `node --env-file=.env.local --import tsx scripts/scrape-notices.ts`. That stores AI readings in `notices` and in `app/api/notices/demo-notices.json`; commit that file so the demo has cached AI readings. Without the key everything works, but readings come from the rule reader (`ai_extracted: false`).
+- `npm run load-data` now also loads `data/localities.csv` once P5 commits it.
+- The AI call uses plain `fetch` because `package.json` is yours. Add `@anthropic-ai/sdk` if you want, and I will switch `app/api/_lib/notice-ai.ts` to it.
+- **Behaviour change:** guests can no longer file complaints (`kd_guest_complaint` is closed), and anon can no longer insert complaints. P2 must ship the login before this goes live.
+
+### For P2
+- **Accounts:**
+  - Functions: `signUp(email, password)`, `signIn`, `signOut`, `getUser()` and `onAuthChange(cb)`, which returns an unsubscribe.
+  - Errors are `ApiError` with `code` = `invalid_credentials` | `user_already_exists` | `weak_password` (under 6) | `email_address_invalid` | `over_request_rate_limit`.
+  - `validateCredentials(email, password)` checks the form first.
+- **Complaints:** `postComplaint(streetId, category)` throws `ApiError` `sign_in_required` (401) for a guest, without a network call; show the login. `getMyComplaints()` lists the user's own.
+- **Requests:** `postRequest(streetId)`. A second argument is ignored, so your current call still compiles; delete the litres picker.
+- **Search:** `loadPlaces()` (once, ~0.5 MB), then `searchPlaces(index, query, 8)` and `placeLabel(p)` ("Street, Locality" / "Locality, District"). "lescalier", "l'escalier", "rose-belle" and "rosebelle" all work.
+- **Safe to drink:** `getWaterQuality(undefined, localityName)`.
+  - Returns `{level, message, reasons[], advice, advice_source_url, source_url, date, rain_mm_48h, level_pct, notice?, demo}`.
+  - `reasons` ⊂ `official_notice | heavy_rain | low_reservoir`.
+  - It never says "safe". `message` already reads "No official advisory found for <locality>. If the water looks cloudy or smells, boil it before drinking." when nothing is known.
+  - `computeWaterQuality([], tier, now)` still works for your offline path.
+- **Notices:** `getNoticeFeed(locality?)` returns `{notices: FeedNotice[], demo}`. When `ai_extracted` is true, show `AI_NOTICE_LABEL` and the `url`.
+
+### For P4
+- **Dispatch (households):** every waiting request is one household, planned at `HOUSEHOLD_L = 20` L (demo, ops-side, the same as your `ASSUMED_REQUEST_L`). `GET /api/dispatch` now returns `households` and `household_litres` instead of `requests_without_litres`. Your plan body `{key, capacity_l, loads}` is unchanged.
+- **Priority:** `PriorityRow` has no `waiting_litres` any more; `waiting` = households. The reason line reads "3 households waiting for a tanker".
+- **Places:** `public/places.json` (5,968 entries: 305 localities, 5,663 streets). Localities with district are in the `localities` table (`getLocalities(district?)`).
+- **Rivers:** `public/rivers.geojson` (1,099 rivers and streams, 434 named). Use `loadRivers()`, then `nearestRiver(lat, lng, rivers)` → `{distance_m, name, waterway}`, or `distanceToRiverM(lat, lng, rivers)`. `NEAR_RIVER_M = 200`. It is pure: compute on the phone, never send the position.
+- **Paste-a-notice box:** `parseNotice(text, url?, save)`.
+  - Needs an ops session.
+  - Returns `{notice: {localities, unmatched_localities, start, end, dates, kind, summary}, ai_extracted, cached, saved_id, note}`.
+  - Preview with `save=false`, then Publish with `save=true`. The second call is cached, so no second AI call.
+
+### For P5
+- Commit `data/localities.csv` with its source line: run `npx tsx scripts/fetch-osm.ts` (Overpass, OSM ODbL). It also rewrites `public/places.json` and `public/rivers.geojson`.
+- The safe-to-drink advice is fixed text pointing at the WHO "Boil water" brief (`WHO_BOIL_URL`). Swap in CWA or Ministry of Health text and a URL if you find one.
+- The heavy-rain threshold (`HEAVY_RAIN_MM_48H = 50` mm in 48 h, Open-Meteo rainfall) is a demo value. Replace it if MMS publishes one.
+
+### Not done
+- Item 4 (supply rule per locality): `data/supply_rules.csv` is not on main yet. When P5 commits it, I wire `basis` into the forecast.
+- GIS (gis.govmu.org) times out from here. The scraper tries it and skips it. News comes from defimedia and lemauricien RSS.
+- Low reservoir as a reason only covers Plaines Wilhems (Mare aux Vacoas). For other districts the reservoir is unknown and is not used as a reason.
+
+### How to test
+- `npx tsx lib/queries.ts` → `queries ok`.
+- `npx tsx scripts/test-sql.ts` → `sql ok`. It runs v3, v4 and v5 twice in PGlite and checks auth RLS, household dispatch, localities and notices.
+- `/api/quality?locality=lescalier` → `none` with real rainfall.
+- `/api/notices/feed?locality=Curepipe`.
+- A guest `POST /api/complaints` → 401 `sign_in_required`.
+
 ## After merge 8 — integration with P2 and P4 (4bbce48 on feat/data, main merged in)
 I read P2's and P4's merge-8 code against my API and closed the gaps on P3's side.
 

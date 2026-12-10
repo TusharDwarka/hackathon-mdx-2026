@@ -25,7 +25,7 @@ export class HttpError extends Error {
 const STATUS: Record<string, number> = {
   throttled: 429, too_many_open_requests: 429,
   unknown_street: 400, invalid_type: 400, invalid_litres: 400, invalid_category: 400, unknown_tanker: 400,
-  not_your_round: 403,
+  not_your_round: 403, sign_in_required: 401,
   unknown_stop: 404, unknown_round: 404,
   tanker_busy: 409, no_outstanding_demand: 409, round_not_active: 409,
 };
@@ -119,6 +119,18 @@ export async function requireSession(...roles: Role[]): Promise<Session> {
   return s;
 }
 
+/**
+ * V5 accounts: the Supabase Auth user behind `Authorization: Bearer <access token>`.
+ * 401 sign_in_required for a guest (no token, expired or forged token).
+ */
+export async function requireUser(req: Request): Promise<{ id: string }> {
+  const token = /^Bearer (.+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
+  if (!token) throw new HttpError(401, "sign_in_required");
+  const { data, error } = await db().auth.getUser(token);
+  if (error || !data.user) throw new HttpError(401, "sign_in_required");
+  return { id: data.user.id };
+}
+
 export async function createSession(role: Role, tankerId: number | null): Promise<Session> {
   const client = db();
   if (role === "guest") {
@@ -152,12 +164,13 @@ export async function deleteSession(): Promise<void> {
 
 /**
  * Staff access codes come from the server env (DRIVER_ACCESS_CODE / OPS_ACCESS_CODE, set by P1).
- * Without them, the DEMO codes "demo-driver" / "demo-ops" work only outside production, or when
- * KD_DEMO_ACCESS=1 is set on purpose; the session then says demo_access: true.
+ * Without them, the DEMO codes "demo-driver" / "demo-ops" work (hackathon pitch: the live site must
+ * open with no extra setup); the session then says demo_access: true. KD_DEMO_ACCESS=0 turns them off.
+ * A real code, once set, always replaces the demo code.
  */
 export function checkAccessCode(role: "driver" | "ops", code: unknown): { demo: boolean } {
   const configured = role === "driver" ? process.env.DRIVER_ACCESS_CODE : process.env.OPS_ACCESS_CODE;
-  const demoAllowed = process.env.NODE_ENV !== "production" || process.env.KD_DEMO_ACCESS === "1";
+  const demoAllowed = process.env.KD_DEMO_ACCESS !== "0";
   const expected = configured || (demoAllowed ? `demo-${role}` : null);
   if (!expected) throw new HttpError(503, "staff_access_not_configured");
   const a = Buffer.from(typeof code === "string" ? code : "");

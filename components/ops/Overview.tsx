@@ -4,7 +4,6 @@
 // the reservoir trend chart (op 25), next window per area (op 24) and the heat map (op 11).
 import { useEffect, useState } from "react";
 import { HEAT_LEGEND, HeatMap } from "@/components/home/HeatMap";
-import { fmtL } from "@/components/ops/dispatch";
 import type { OpsData } from "@/components/ops/data";
 import { loadTanks, type Tanks } from "@/components/ops/forecast";
 import { Forecasts } from "@/components/ops/Forecasts";
@@ -12,7 +11,7 @@ import { Tank } from "@/components/ops/Tank";
 import { TrendChart } from "@/components/ops/TrendChart";
 import type { Tier } from "@/components/ops/rules";
 
-export type Section = "overview" | "dispatch" | "complaints" | "review";
+export type Section = "overview" | "dispatch" | "complaints" | "review" | "notices";
 
 const TIER: Record<Tier, { label: string; style: string }> = {
   normal: { label: "Normal", style: "bg-emerald-100 text-emerald-900" },
@@ -23,24 +22,25 @@ const TIER: Record<Tier, { label: string; style: string }> = {
 export function Overview({ data, go, now }: { data: OpsData; go: (s: Section) => void; now: number }) {
   const [tanks, setTanks] = useState<Tanks | null>(null);
   useEffect(() => { loadTanks().then(setTanks); }, []);
-  const waitingL = data.waiting.reduce((s, r) => s + r.litres, 0);
+  // V5 contract: one waiting request = one household. Ops never sees litres here (capacity is chosen per load in Dispatch).
+  const households = data.waiting.length;
   const waitingStreets = new Set(data.waiting.map((r) => r.street_id)).size;
   const open = data.complaints.filter((c) => c.status === "open").length;
   const review = data.statuses.filter((s) => s.status === "suspect" || s.status === "unconfirmed").length;
   const tiles: { label: string; value: string; detail: string; to: Section }[] = [
-    { label: "Waiting for a tanker", value: fmtL(waitingL), detail: `${data.waiting.length} requests on ${waitingStreets} street${waitingStreets === 1 ? "" : "s"}`, to: "dispatch" },
-    { label: "Tankers out", value: String(data.rounds.length), detail: data.rounds.length ? data.rounds.map((r) => r.label).join(", ") : "none on the road", to: "dispatch" },
-    { label: "Open complaints", value: String(open), detail: "grouped by category and street", to: "complaints" },
-    { label: "Reports to review", value: String(review), detail: "unconfirmed or contradicted, last 3 h", to: "review" },
+    { label: "Households waiting", value: String(households), detail: `${waitingStreets} street${waitingStreets === 1 ? "" : "s"} →`, to: "dispatch" },
+    { label: "Tankers out", value: String(data.rounds.length), detail: "Dispatch →", to: "dispatch" },
+    { label: "Open complaints", value: String(open), detail: "Complaints →", to: "complaints" },
+    { label: "Reports to check", value: String(review), detail: "last 3 h", to: "review" },
   ];
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       <ul className="grid grid-cols-2 gap-3 lg:col-span-3 lg:grid-cols-4">
         {tiles.map((t) => (
           <li key={t.label}>
-            <button type="button" onClick={() => go(t.to)} className="surface flex h-full w-full flex-col items-start gap-1 p-4 text-left transition-transform duration-150 ease-snap active:scale-[0.98] motion-reduce:transition-none">
-              <span className="text-sm text-muted-foreground">{t.label}</span>
+            <button type="button" onClick={() => go(t.to)} className="surface flex h-full w-full min-w-0 flex-col items-start gap-1 p-4 text-left transition-transform duration-150 ease-snap active:scale-[0.98] motion-reduce:transition-none">
+              <span className="text-sm leading-tight text-muted-foreground">{t.label}</span>
               <span className="text-3xl font-bold tabular-nums">{t.value}</span>
               <span className="text-xs text-muted-foreground">{t.detail}</span>
             </button>
@@ -53,7 +53,7 @@ export function Overview({ data, go, now }: { data: OpsData; go: (s: Section) =>
       <Forecasts data={data} now={now} />
 
       <section className="surface flex flex-col gap-3 p-4 lg:col-span-3">
-        <h2 className="font-semibold">Hours since water was last reported, per street</h2>
+        <h2 className="font-semibold">Hours without water, per street</h2>
         <HeatMap streets={data.streets} hoursDry={data.hoursDry} myStreetId={null} />
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {HEAT_LEGEND.map((l) => (
@@ -101,10 +101,7 @@ function Reservoirs({ tanks }: { tanks: Tanks | null }) {
           ))}
         </ul>
       )}
-      <p className="text-xs text-muted-foreground">
-        Dashed marks at 30% and 20%. Tiers are demo thresholds: 60%+ normal, 30 to 60% watch, under 30% critical. &quot;Old reading&quot; = more than 14 days old.
-        {tanks && !tanks.fromApi && " Latest published figures from our data files (live table not loaded)."} A storage level never says whether tap water is safe to drink.
-      </p>
+      <p className="text-xs text-muted-foreground">Normal 60%+, watch 30–60%, critical under 30%. Tap a date for its source.</p>
     </section>
   );
 }

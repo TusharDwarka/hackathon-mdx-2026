@@ -11,7 +11,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ArrowRight, BadgeCheck, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Droplet, DropletOff, MapPin, MessageSquareWarning, Newspaper, Truck, UserRound, X } from "lucide-react";
+import { ArrowRight, BadgeCheck, Check, ChevronDown, ChevronRight, CircleHelp, Clock, Droplet, DropletOff, LogIn, LogOut, MapPin, MessageSquareWarning, Route, Search, Truck, UserRound, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BottomWaves, PageHeader } from "@/components/ui/brand";
 import { Gauge } from "@/components/ui/gauge";
@@ -21,24 +21,30 @@ import { SurpriseCard } from "@/components/home/SurpriseCard";
 import { MoreLink, News, ReadingDate, Reservoirs, Source } from "@/components/home/PublicInfo";
 import type { PublicData } from "@/components/home/public-data";
 import { minOfDay, toMin, windowStatus } from "@/components/home/time";
-import { ForecastCard, Planner, QualityCard, SaveWaterCard } from "@/components/home/WaterDay";
+import { ForecastCard, Planner, SaveWaterCard } from "@/components/home/WaterDay";
+import { NoticeFeed, RiverCard, SafeToDrink, SupplyCard } from "@/components/home/Locality";
 import { OnboardingTour } from "@/components/home/Guide";
+import { DrinkingWater } from "@/components/home/DrinkingWater";
 import { loadWaterPoints, type WaterPoint } from "@/components/map/data";
 import { likelyWaterTime, streetStatus } from "@/components/home/rules";
 import {
-  DemoBanner, REPORT_LIMIT_MS, Skeleton, fmtDate, fmtHours, isoDay, loadArea, loadStreetData, plural, readArea, readGuest, readMyReport, readStreet,
-  saveArea, saveGuest, saveMyReport, saveStreet, useBase, useNow, type AreaData, type ComplaintCategory, type MyReport, type RequestStatus, type StreetData,
+  DemoBanner, REPORT_LIMIT_MS, Skeleton, fmtDate, logOut, fmtHours, isoDay, loadArea, loadStreetData, plural, readArea, readGuest, readMyReport, readSpot, readStreet,
+  saveArea, saveGuest, saveMyReport, saveSpot, saveStreet, useBase, useNow, useUser, type AreaData, type ComplaintCategory, type MyReport, type RequestStatus, type StreetData,
 } from "@/components/home/shared";
 import {
-  computeForecast, computeWaterQuality, getForecast, getWaterQuality, postComplaint, postReport, postRequest, reservoirTier,
-  type Forecast, type Quality, type ReportType, type ReservoirTier,
+  ApiError, computeForecast, computeWaterQuality, foldName, getForecast, getMyComplaints, getWaterQuality, loadPlaces, placeLabel, postComplaint, postReport, postRequest, reservoirTier, searchPlaces,
+  type Complaint, type Forecast, type Place, type Quality, type ReportType, type ReservoirTier,
 } from "@/lib/queries";
 import { supabase } from "@/lib/supabase";
 
+const SEEN_KEY = "kotdelo.seenResolved";
+
 const TABS = [
   { id: "overview", label: "Overview" },
+  { id: "drink", label: "Is my tap water safe?" },
   { id: "schedule", label: "Water schedule" },
-  { id: "report", label: "Report & request" },
+  { id: "report", label: "Report water" },
+  { id: "request", label: "Request a tanker" },
   { id: "reservoirs", label: "Reservoirs" },
   { id: "news", label: "CWA notices" },
 ] as const;
@@ -46,6 +52,13 @@ const TIER: Record<ReservoirTier, { label: string; style: string }> = {
   normal: { label: "Normal", style: "bg-emerald-50 text-emerald-900" },
   watch: { label: "Watch", style: "bg-amber-100 text-amber-950" },
   critical: { label: "Critical", style: "bg-red-50 text-red-900" },
+};
+// Tier limits read from P3's reservoirTier, so the explanation can never drift from the rule.
+const from = (t: ReservoirTier) => [...Array(101).keys()].find((p) => reservoirTier(p) === t)!;
+const TIER_MEANS: Record<ReservoirTier, string> = {
+  normal: `${from("normal")}% full or more. Usual supply.`,
+  watch: `${from("watch")} to ${from("normal") - 1}% full. Cuts more likely, plan ahead.`,
+  critical: `Under ${from("watch")}% full. Longer cuts likely.`,
 };
 type Tab = (typeof TABS)[number]["id"];
 const tabHref = (t: Tab) => `/resident?tab=${t}`;
@@ -69,10 +82,7 @@ const COMPLAINTS: { category: ComplaintCategory; label: string }[] = [
   { category: "tanker_no_show", label: "Tanker did not come" },
   { category: "other", label: "Other problem" },
 ];
-const LITRES = [20, 50, 100, 200];
-const TANKER_L = 1000; // demo tanker capacity (sql/v3.sql "Demo tanker 1/2"), for the litres-vs-tank bar
 const hhmm = (t: number) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 
 const card = "surface reveal p-5";
 const title = "text-lg leading-snug font-bold tracking-[-0.01em]";
@@ -96,10 +106,17 @@ export function Resident({ info }: { info: PublicData }) {
   // My report in this session, per street. It wins over what localStorage says (null = the save failed, forget it).
   const [sent, setSent] = useState<{ streetId: number; report: MyReport | null } | null>(null);
   const [request, setRequest] = useState<RequestStatus | null>(null);
-  const [litres, setLitres] = useState<number | null>(null);
   // Complaint: closed -> open (pick a category) -> the category that was sent.
   const [complaint, setComplaint] = useState<"closed" | "open" | ComplaintCategory>("closed");
   const [sendError, setSendError] = useState<"report" | "request" | "complaint" | null>(null);
+  const [tierOpen, setTierOpen] = useState(false);
+  // V5: account (complaints need it), island-wide places search, any locality of Mauritius.
+  const user = useUser();
+  const [places, setPlaces] = useState<Place[] | "failed" | null>(null);
+  const [pickedSpot, setPickedSpot] = useState<Place | null>();
+  const [mine14, setMine14] = useState<Complaint[] | null>(null); // my own complaints (signed in)
+  // Resolved complaints already shown to me (this phone). Nothing renders from it until mine14 loads, so no hydration gap.
+  const [seenResolved, setSeenResolved] = useState<number[]>(() => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "[]"); } catch { return []; } });
 
   // localStorage is only read once the base data is here (base is null on the server), so the first render matches.
   const areas = base ? Object.entries(base.areaNames).map(([id, name]) => ({ id: Number(id), name })).filter((a) => base.streets.some((s) => s.area_id === a.id)) : [];
@@ -107,9 +124,15 @@ export function Resident({ info }: { info: PublicData }) {
   const areaStreets = area && base ? base.streets.filter((s) => s.area_id === area.id) : [];
   const street = areaStreets.find((s) => s.id === (pickedStreet === undefined ? readStreet() : pickedStreet)) ?? null;
   const streetId = street?.id ?? null;
-  const guest = guestNow || (base ? readGuest() : false);
+  const guest = guestNow || !!user || (base ? readGuest() : false);
   const demo = base?.demo ?? false;
   const areaId = area?.id ?? null;
+  // A searched locality that has no streets in our database: timetable, safety, notices and river still work.
+  const spot = area ? null : base ? (pickedSpot === undefined ? readSpot() : pickedSpot) : null;
+  const localityName = area?.name ?? spot?.l ?? null;
+  const centre = area && areaStreets.length
+    ? { lat: areaStreets.reduce((s, x) => s + x.lat, 0) / areaStreets.length, lng: areaStreets.reduce((s, x) => s + x.lng, 0) / areaStreets.length }
+    : spot ? { lat: spot.lat, lng: spot.lng } : null;
   const firstStreetId = areaStreets[0]?.id ?? null;
   const place = areaData !== null && areaData.id === areaId ? areaData : null; // null = loading this locality
   const data = loaded !== null && loaded.id === streetId ? loaded : null; // null = loading this street
@@ -160,19 +183,62 @@ export function Resident({ info }: { info: PublicData }) {
   }, [streetId, demo]);
 
   // Ops 24 + 26 from P3's routes, per locality. On failure the page computes them itself (see below).
-  const [remote, setRemote] = useState<{ areaId: number; forecast: Forecast | null; quality: Quality } | null>(null);
+  const [remote, setRemote] = useState<{ areaId: number; forecast: Forecast | null } | null>(null);
   useEffect(() => {
     if (areaId === null || demo) return;
     let current = true;
-    Promise.all([getForecast(areaId), getWaterQuality(areaId)])
-      .then(([forecast, quality]) => {
-        if (current) setRemote({ areaId, forecast, quality });
+    getForecast(areaId)
+      .then((forecast) => {
+        if (current) setRemote({ areaId, forecast });
       })
-      .catch((e) => console.warn("forecast/quality API not reachable, computing on the page:", e));
+      .catch((e) => console.warn("forecast API not reachable, computing on the page:", e));
     return () => {
       current = false;
     };
   }, [areaId, demo]);
+
+  // Op 26 V5 "Is my tap water safe to drink?" for any locality (reasons: notice, heavy rain, low reservoir).
+  // The route has its own demo fallback; if it is not reachable at all, the page computes the same rule.
+  const [remoteQ, setRemoteQ] = useState<{ name: string; quality: Quality | null } | null>(null); // quality null = API not reachable
+  useEffect(() => {
+    if (!localityName) return;
+    let current = true;
+    getWaterQuality(undefined, localityName)
+      .catch((e) => (areaId !== null && e instanceof ApiError && e.code === "unknown_locality" ? getWaterQuality(areaId) : Promise.reject(e)))
+      .then((quality) => current && setRemoteQ({ name: localityName, quality }))
+      .catch((e) => {
+        console.warn("quality API not reachable, computing on the page:", e);
+        if (current) setRemoteQ({ name: localityName, quality: null });
+      });
+    return () => {
+      current = false;
+    };
+  }, [localityName, areaId]);
+
+  // Island-wide search index (~0.5 MB), fetched once the visitor starts typing.
+  useEffect(() => {
+    if (!query.trim() || places) return;
+    loadPlaces().then(setPlaces).catch(() => setPlaces("failed"));
+  }, [query, places]);
+
+  // My complaints (signed in only): what I sent, and whether CWA closed it.
+  useEffect(() => {
+    if (!user || demo) return;
+    let current = true;
+    const load = () => getMyComplaints().then((c) => current && setMine14(c)).catch(() => current && setMine14((m) => m ?? []));
+    load();
+    const poll = setInterval(load, 60_000); // CWA resolving it shows up within a minute
+    return () => {
+      current = false;
+      clearInterval(poll);
+    };
+  }, [user, demo, complaint]);
+  const newlyResolved = user && mine14 ? mine14.filter((c) => c.status === "resolved" && !seenResolved.includes(c.id)) : [];
+  const dismissResolved = () => {
+    const ids = [...seenResolved, ...newlyResolved.map((c) => c.id)];
+    setSeenResolved(ids);
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(ids)); } catch { /* private mode */ }
+  };
 
   // Public water points (P3's water_points table from P5's file) + any in data/ at build time.
   const [dbPoints, setDbPoints] = useState<WaterPoint[]>([]);
@@ -190,12 +256,32 @@ export function Resident({ info }: { info: PublicData }) {
     saveArea(id);
     setQuery("");
   };
+  const pickSpot = (p: Place | null) => {
+    setPickedSpot(p);
+    saveSpot(p);
+  };
+  const changePlace = () => {
+    pickArea(null);
+    pickSpot(null);
+  };
+  // A search hit: one of our areas (with streets) opens the full screen, any other place opens its locality cards.
+  const pickPlace = (p: Place) => {
+    const a = areas.find((x) => foldName(x.name) === foldName(p.l));
+    if (a) {
+      pickSpot(null);
+      pickArea(a.id);
+      const s = p.l !== p.n ? base?.streets.find((x) => x.area_id === a.id && foldName(x.name) === foldName(p.n)) : undefined;
+      if (s) pickStreet(s.id);
+      return;
+    }
+    pickSpot(p);
+    setQuery("");
+  };
   const pickStreet = (id: number | null) => {
     setPickedStreet(id);
     saveStreet(id);
     setComplaint("closed");
     setRequest(null);
-    setLitres(null);
     setSendError(null);
   };
 
@@ -222,12 +308,12 @@ export function Resident({ info }: { info: PublicData }) {
 
   // Op 3, same pattern. Free. The button is replaced by "Tanker requested" at once, so a second tap cannot send twice.
   const requestWater = async () => {
-    if (!street || !litres || request === "waiting") return;
+    if (!street || request === "waiting") return;
     const before = request;
     setRequest("waiting");
     setSendError(null);
     try {
-      if (!demo) await postRequest(street.id, litres);
+      if (!demo) await postRequest(street.id); // V5: no litres, one request = one household
     } catch (e) {
       console.warn("request not saved:", e);
       setRequest(before);
@@ -244,7 +330,7 @@ export function Resident({ info }: { info: PublicData }) {
       if (!demo) await postComplaint(street.id, category);
     } catch (e) {
       console.warn("complaint not saved:", e);
-      setComplaint("open");
+      setComplaint(e instanceof ApiError && e.code === "sign_in_required" ? "closed" : "open");
       setSendError("complaint");
     }
   };
@@ -259,7 +345,7 @@ export function Resident({ info }: { info: PublicData }) {
   const live = data && now && street && !data.failed ? streetStatus(street.id, data.reports, now) : null; // op 15
   const likely = data && now ? likelyWaterTime(data.reports, now) : null; // op 16
   const state = STATE[live?.status ?? "none"];
-  const matches = areas.filter((a) => fold(a.name).includes(fold(query)));
+  const hits = Array.isArray(places) ? searchPlaces(places, query, 8) : [];
   const mav = info.reservoirs[0];
 
   // Water day (docs/WATER-DAY-SPLIT.md): P3's forecast (op 24) and quality (op 26) from the API; if the API
@@ -269,7 +355,9 @@ export function Resident({ info }: { info: PublicData }) {
   const apiDay = remote && remote.areaId === areaId ? remote : null;
   const rows = place && !place.failed ? (place.week ?? (place.win && todayIso ? [{ day: todayIso, win: place.win }] : [])).flatMap((d) => (d.win ? [{ ...d.win, day: d.day }] : [])) : null;
   const forecast = apiDay ? apiDay.forecast : rows && now ? computeForecast(rows, tier, likely, now) : null;
-  const quality = apiDay ? apiDay.quality : computeWaterQuality([], tier, now ?? undefined);
+  const q = remoteQ && remoteQ.name === localityName ? remoteQ : null;
+  // Offline fallback: the same pure rule; the Mare aux Vacoas tier only stands in for our Plaines Wilhems areas.
+  const quality = q?.quality ?? (q && now ? computeWaterQuality([], area ? tier : null, now, { locality: localityName }) : null);
   // Today's window while it is still ahead or running, else the next official one, else the forecast (labelled estimate).
   const upcoming =
     place && !place.failed && now && todayIso
@@ -284,7 +372,7 @@ export function Resident({ info }: { info: PublicData }) {
   // ---------- pieces used by several sections ----------
 
   const placeCard = (
-    <section className={card} aria-labelledby="place-title">
+    <section data-tour="place" className={card} aria-labelledby="place-title">
       {area ? (
         <>
           <div className="flex items-start justify-between gap-3">
@@ -311,45 +399,80 @@ export function Resident({ info }: { info: PublicData }) {
             </span>
           </label>
           <p className="mt-2 text-xs text-muted-foreground">
-            The timetable is the same for all of {area.name}. Your street is only needed to report, call the tanker, or see your neighbours&apos; reports. We never ask for your house.
+            Only to report or request a tanker.
+          </p>
+        </>
+      ) : spot ? (
+        <>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm text-muted-foreground">Your locality</p>
+              <h2 id="place-title" className="text-2xl leading-tight font-bold tracking-[-0.02em]">{spot.l}</h2>
+              <p className="text-sm text-muted-foreground">{spot.l !== spot.n ? `${spot.n} · ` : ""}{spot.d}</p>
+            </div>
+            <button type="button" onClick={changePlace} className="chip min-h-11 shrink-0 bg-muted hover:bg-primary/10">Change</button>
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Reports and the tanker are not live here yet.
           </p>
         </>
       ) : (
         <>
           <h2 id="place-title" className="text-2xl leading-tight font-bold tracking-[-0.02em]">Where do you live?</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Choose your locality to see its official CWA water timetable. No account needed.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Any town, village or street in Mauritius. No account needed.</p>
           <label className="mt-4 flex flex-col gap-1.5 text-sm font-medium">
-            Search your locality
-            <input
-              type="search"
-              value={query}
-              disabled={!base}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={base ? "e.g. Vacoas" : "Loading…"}
-              className="h-12 w-full rounded-full bg-muted px-4 text-base font-normal text-foreground placeholder:text-muted-foreground"
-            />
+            Search your locality or street
+            <span className="relative">
+              <Search aria-hidden className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={query}
+                disabled={!base}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={base ? "e.g. L'Escalier, Chamarel, Rose-Belle" : "Loading…"}
+                className="h-12 w-full rounded-full bg-muted pr-4 pl-11 text-base font-normal text-foreground placeholder:text-muted-foreground"
+              />
+            </span>
           </label>
-          {base &&
-            (matches.length ? (
-              <div className="mt-3">
-                <p className="text-xs text-muted-foreground">Localities with a timetable in Kot Delo?</p>
-                <ul className="mt-2 flex flex-wrap gap-2">
-                  {matches.map((a) => (
-                    <li key={a.id}>
-                      <button type="button" onClick={() => pickArea(a.id)} className="chip min-h-11 bg-primary/10 text-primary transition-[scale] duration-150 ease-snap active:scale-[0.97]">
-                        <MapPin aria-hidden className="size-4" />
-                        {a.name}
+          {base && query.trim() && (
+            places === null ? (
+              <Skeleton className="mt-3 h-24 w-full" />
+            ) : places === "failed" ? (
+              <p role="alert" className="mt-3 text-sm text-red-800">Search did not load. Pick one of the localities below.</p>
+            ) : hits.length ? (
+              <ul className="mt-3 flex flex-col divide-y rounded-2xl bg-muted/60">
+                {hits.map((p) => {
+                  const live = areas.some((a) => foldName(a.name) === foldName(p.l));
+                  return (
+                    <li key={`${p.n}|${p.l}|${p.lat}`}>
+                      <button type="button" onClick={() => pickPlace(p)} className="flex min-h-12 w-full items-center gap-3 px-4 py-2 text-left text-sm transition-[background-color] duration-150 ease-snap hover:bg-primary/10">
+                        <MapPin aria-hidden className="size-4 shrink-0 text-primary" />
+                        <span className="min-w-0 flex-1 truncate font-medium">{placeLabel(p)}</span>
+                        {live && <span className={`${tag} shrink-0 bg-primary/10 text-primary`}>Live reports</span>}
                       </button>
                     </li>
-                  ))}
-                </ul>
-              </div>
+                  );
+                })}
+              </ul>
             ) : (
-              <p role="status" className="mt-3 text-sm">
-                Kot Delo? has no CWA timetable for &quot;{query.trim()}&quot; yet. Supported now: {areas.map((a) => a.name).join(", ")}.{" "}
-                <Link href={tabHref("news")} className="text-primary underline underline-offset-2">News and notices</Link> cover other places.
-              </p>
-            ))}
+              <p role="status" className="mt-3 text-sm">No place called &quot;{query.trim()}&quot; in Mauritius. Check the spelling.</p>
+            )
+          )}
+          {base && (
+            <div className="mt-4">
+              <p className="text-xs text-muted-foreground">Live reports and tanker</p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {areas.map((a) => (
+                  <li key={a.id}>
+                    <button type="button" onClick={() => { pickSpot(null); pickArea(a.id); }} className="chip min-h-11 bg-primary/10 text-primary transition-[scale] duration-150 ease-snap active:scale-[0.97]">
+                      <MapPin aria-hidden className="size-4" />
+                      {a.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </section>
@@ -369,7 +492,7 @@ export function Resident({ info }: { info: PublicData }) {
         <p role="alert" className="mt-3 text-sm text-red-800">The timetable did not load. Check your connection, then choose your locality again.</p>
       ) : win ? (
         <>
-          <p className="mt-4 text-[2.5rem] leading-none font-bold tracking-[-0.02em] tabular-nums">{win.start_time} – {win.end_time}</p>
+          <p className="mt-4 text-[clamp(1.5rem,7vw,2.5rem)] leading-tight font-bold tracking-[-0.02em] tabular-nums">{win.start_time} – {win.end_time}</p>
           {status && (
             <p className={`mt-2 flex items-center gap-2 text-sm font-medium ${status.tone === "now" ? "text-primary" : "text-muted-foreground"}`}>
               <span aria-hidden className={`size-2 rounded-full ${status.tone === "now" ? "bg-primary" : "bg-muted-foreground/60"}`} />
@@ -388,7 +511,7 @@ export function Resident({ info }: { info: PublicData }) {
               )}
             </>
           )}
-          <p className="mt-2 text-xs text-muted-foreground">The planned supply time, not a promise that water reaches every house.</p>
+          <p className="mt-2 text-xs text-muted-foreground">Planned time, not a promise.</p>
           <Source url={win.source_url && win.source_url !== "#" ? win.source_url : null}>
             CWA communiqué{win.source_date && `, ${fmtDate(win.source_date, { day: "numeric", month: "short", year: "numeric" })}`}
           </Source>
@@ -402,7 +525,7 @@ export function Resident({ info }: { info: PublicData }) {
   const needStreet = (what: string) => (
     <p className={`${card} text-sm`}>
       <span className={`block ${title}`}>Add your street</span>
-      <span className="mt-1 block text-muted-foreground">Choose your street above to {what}. Reports and the tanker work street by street, never by house.</span>
+      <span className="mt-1 block text-muted-foreground">Choose your street above to {what}.</span>
     </p>
   );
 
@@ -432,7 +555,7 @@ export function Resident({ info }: { info: PublicData }) {
                   : `${live.agree} of ${live.reports} reports in the last 3 hours agree.`}
               </p>
             )}
-            {live && live.reports === 0 && <p className="mt-1 text-sm text-muted-foreground">Nobody on this street has reported in the last 3 hours.</p>}
+            {live && live.reports === 0 && <p className="mt-1 text-sm text-muted-foreground">No reports in the last 3 hours.</p>}
           </div>
         </div>
       )}
@@ -447,7 +570,7 @@ export function Resident({ info }: { info: PublicData }) {
         <span className={`${tag} bg-muted`}>Estimate</span>
       </div>
       {!street ? (
-        <p className="mt-2 text-sm text-muted-foreground">Choose your street to see when neighbours usually get water there.</p>
+        <p className="mt-2 text-sm text-muted-foreground">Choose your street to see this.</p>
       ) : !data ? (
         <Skeleton className="mt-3 h-6 w-full" />
       ) : likely ? (
@@ -458,9 +581,9 @@ export function Resident({ info }: { info: PublicData }) {
           </span>
         </p>
       ) : (
-        <p className="mt-2 text-sm text-muted-foreground">Not enough reports yet to say when water usually comes on {street.name}.</p>
+        <p className="mt-2 text-sm text-muted-foreground">Not enough reports yet.</p>
       )}
-      <p className="mt-2 text-xs text-muted-foreground">From neighbours&apos; past reports. Not an official time and not a promise.</p>
+      <p className="mt-2 text-xs text-muted-foreground">From neighbours&apos; reports, not official.</p>
     </section>
   );
 
@@ -472,10 +595,31 @@ export function Resident({ info }: { info: PublicData }) {
           <h2 id="mav-title" className={title}>Reservoir level</h2>
           <p className="text-sm text-muted-foreground">{mav.name}</p>
         </div>
-        {mav.pct !== null && <span className={`${tag} ${TIER[reservoirTier(mav.pct)].style}`}>{TIER[reservoirTier(mav.pct)].label}</span>}
+        {mav.pct !== null && (
+          <button
+            type="button"
+            aria-expanded={tierOpen}
+            aria-controls="tier-help"
+            onClick={() => setTierOpen((o) => !o)}
+            className={`${tag} min-h-9 shrink-0 gap-1 font-semibold transition-[scale] duration-150 ease-snap active:scale-[0.96] ${TIER[reservoirTier(mav.pct)].style}`}
+          >
+            {TIER[reservoirTier(mav.pct)].label}
+            <CircleHelp aria-hidden className="size-3.5" />
+          </button>
+        )}
       </div>
+      {mav.pct !== null && tierOpen && (
+        <p id="tier-help" className={`mt-3 rounded-2xl bg-muted px-4 py-3 text-sm ${enter}`}>
+          <span className="block">
+            <b className="font-semibold">{TIER[reservoirTier(mav.pct)].label}</b> = {TIER_MEANS[reservoirTier(mav.pct)]}
+          </span>
+          <span className="block text-muted-foreground">
+            {mav.date ? `Reading of ${fmtDate(mav.date, { day: "numeric", month: "short", year: "numeric" })}. ` : ""}
+          </span>
+        </p>
+      )}
       {mav.pct === null ? (
-        <p className="mt-3 text-sm text-muted-foreground">No verified reading yet. Kot Delo? does not guess a number.</p>
+        <p className="mt-3 text-sm text-muted-foreground">No reading in our sources yet.</p>
       ) : (
         <>
           <Gauge value={mav.pct} label={`${mav.name} is ${mav.pct.toFixed(1)}% full`} className="mt-3 max-w-56">
@@ -485,40 +629,10 @@ export function Resident({ info }: { info: PublicData }) {
             </span>
           </Gauge>
           <ReadingDate r={mav} now={now} />
-          <p className="mt-1 text-xs text-muted-foreground">Supply tiers use demo thresholds: normal from 60%, watch from 30%.</p>
         </>
       )}
       <div className="mt-auto">
         <MoreLink href={tabHref("reservoirs")}>All reservoirs</MoreLink>
-      </div>
-    </section>
-  );
-
-  // Latest CWA notices, on the Overview itself (newest first, each dated, full list under CWA notices).
-  const noticesCard = (
-    <section className={`flex flex-col ${card}`} aria-labelledby="notices-title">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="notices-title" className={`flex items-center gap-2 ${title}`}>
-          <Newspaper aria-hidden className="size-5 text-primary" />
-          CWA notices
-        </h2>
-        <span className={`${tag} bg-muted tabular-nums`}>{info.news.length}</span>
-      </div>
-      {info.news.length ? (
-        <ol className="mt-2 divide-y">
-          {info.news.slice(0, 4).map((n) => (
-            <li key={`${n.date}-${n.title}`} className="py-3">
-              <p className="text-xs text-muted-foreground first-letter:uppercase">{n.kind} · {fmtDate(n.date, { day: "numeric", month: "short", year: "numeric" })}</p>
-              <p className="mt-0.5 line-clamp-2 text-sm font-medium first-letter:uppercase">{n.title}</p>
-              {n.areas && <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">Areas: {n.areas}</p>}
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <p className="mt-2 text-sm text-muted-foreground">No notices in our sources yet.</p>
-      )}
-      <div className="mt-auto">
-        <MoreLink href={tabHref("news")}>All notices and advisories</MoreLink>
       </div>
     </section>
   );
@@ -530,20 +644,20 @@ export function Resident({ info }: { info: PublicData }) {
         <Truck aria-hidden className="size-6" />
       </span>
       <h2 id="tanker-cta-title" className="mt-4 text-lg leading-snug font-bold tracking-[-0.01em]">
-        {request === "waiting" ? `Tanker requested${litres ? ` · ${litres} L` : ""}` : request === "served" ? "Tanker delivered" : "Need the tanker?"}
+        {request === "waiting" ? "Tanker requested" : request === "served" ? "Tanker delivered" : "Need the tanker?"}
       </h2>
       <p className="mt-1 text-sm text-white/85">
         {request === "waiting"
-          ? "Pending: waiting for the driver. Follow the truck live on the map."
+          ? "Waiting for the driver. Follow the truck live."
           : request === "served"
             ? `The tanker has served ${street?.name ?? "your street"}.`
-            : `Free. Ask for water for ${street?.name ?? "your street"} and follow the truck live.`}
+            : `Free, for ${street?.name ?? "your street"}.`}
       </p>
       <Link
-        href={request === "waiting" && street ? `/map?street=${street.id}` : tabHref("report")}
+        href={request === "waiting" && street ? `/map?street=${street.id}` : tabHref("request")}
         className="relative z-10 mt-4 inline-flex min-h-12 items-center justify-center gap-2 self-start rounded-full bg-white px-5 text-sm font-semibold text-primary transition-[scale] duration-150 ease-snap active:scale-[0.97]"
       >
-        {request === "waiting" ? "See it on the map" : "Request water"}
+        {request === "waiting" ? "See it on the map" : "Request a tanker"}
         <ArrowRight aria-hidden className="size-4" />
       </Link>
       <BottomWaves className="h-16 text-white/30" />
@@ -558,12 +672,12 @@ export function Resident({ info }: { info: PublicData }) {
         <Skeleton className="mt-3 h-20 w-full" />
       ) : data.reliability.days === 0 ? (
         <p className="mt-2 text-sm text-muted-foreground">
-          Not enough history for {street.name} yet. Every &quot;Water is here&quot; tap during the official window counts as a day on time.
+          Not enough history yet. Each &quot;Water is here&quot; during the window counts.
         </p>
       ) : (
         <>
           <p className="mt-2 text-2xl font-bold tracking-[-0.01em]">On time {data.reliability.onTime} of {plural(data.reliability.days, "day", "days")}</p>
-          <p className="text-sm text-muted-foreground">Days when neighbours on {street.name} reported water inside the official window.</p>
+          <p className="text-sm text-muted-foreground">Days water was reported inside the official window.</p>
           <ol className="mt-4 flex gap-1.5">
             {data.reliability.perDay.map((d) => (
               <li key={d.date} className="flex flex-1 flex-col items-center gap-1.5 text-xs text-muted-foreground">
@@ -605,7 +719,7 @@ export function Resident({ info }: { info: PublicData }) {
           <MapPin aria-hidden className="size-4" /> Change locality
         </button>
       </div>
-      <div className="mt-5 grid gap-5 md:grid-cols-[1.25fr_1fr] md:gap-6">
+      <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:gap-6">
         <div className="min-w-0">
           <p className="text-sm text-muted-foreground">{today}</p>
           {!place ? (
@@ -614,7 +728,7 @@ export function Resident({ info }: { info: PublicData }) {
             <p role="alert" className="mt-3 text-sm text-red-800">The timetable did not load. Check your connection, then choose your locality again.</p>
           ) : win ? (
             <>
-              <p className="mt-2 text-[2.75rem] leading-none font-bold tracking-[-0.03em] tabular-nums lg:text-[3.25rem]">{win.start_time} – {win.end_time}</p>
+              <p className="mt-2 text-[clamp(1.5rem,7vw,2.75rem)] leading-tight font-bold tracking-[-0.03em] tabular-nums lg:text-[3.25rem]">{win.start_time} – {win.end_time}</p>
               {status && (
                 <p className={`mt-2 flex items-center gap-2 text-sm font-medium ${status.tone === "now" ? "text-primary" : "text-muted-foreground"}`}>
                   <span aria-hidden className={`size-2 rounded-full ${status.tone === "now" ? "bg-primary" : "bg-muted-foreground/60"}`} />
@@ -622,7 +736,7 @@ export function Resident({ info }: { info: PublicData }) {
                 </p>
               )}
               <DayTrack start={win.start_time} end={win.end_time} reports={todayReports} now={now} />
-              <p className="mt-2 text-xs text-muted-foreground">The planned supply time, not a promise that water reaches every house.</p>
+              <p className="mt-2 text-xs text-muted-foreground">Planned time, not a promise.</p>
               <Source url={win.source_url && win.source_url !== "#" ? win.source_url : null}>
                 CWA communiqué{win.source_date && `, ${fmtDate(win.source_date, { day: "numeric", month: "short", year: "numeric" })}`}
               </Source>
@@ -651,7 +765,7 @@ export function Resident({ info }: { info: PublicData }) {
           <div className="py-3.5 text-sm">
             <p className="font-medium">Reports today</p>
             <p className="text-muted-foreground">
-              {!street ? "Choose your street to see them." : !data ? "Loading…" : todayReports.length ? `${plural(saidOn, "report", "reports")} of water, ${plural(saidOff, "report", "reports")} of no water` : "None yet today."}
+              {!street ? "Choose your street to see them." : !data ? <Skeleton className="inline-block h-4 w-32 align-middle" /> : todayReports.length ? `${plural(saidOn, "report", "reports")} of water, ${plural(saidOff, "report", "reports")} of no water` : "None yet today."}
             </p>
             {street && data && todayReports.length > 0 && (
               <span aria-hidden className="mt-2 flex h-2 gap-0.5 overflow-hidden rounded-full">
@@ -665,7 +779,7 @@ export function Resident({ info }: { info: PublicData }) {
               Water usually comes <span className={`${tag} min-h-5 bg-card`}>Estimate</span>
             </p>
             <p className="text-muted-foreground">
-              {!street ? "Choose your street to see it." : !data ? "Loading…" : likely ? <><strong className="font-semibold text-foreground tabular-nums">{likely.from} – {likely.to}</strong> on {likely.days_hit} of {likely.days_total} days</> : "Not enough reports yet."}
+              {!street ? "Choose your street to see it." : !data ? <Skeleton className="inline-block h-4 w-32 align-middle" /> : likely ? <><strong className="font-semibold text-foreground tabular-nums">{likely.from} – {likely.to}</strong> on {likely.days_hit} of {likely.days_total} days</> : "Not enough reports yet."}
             </p>
           </div>
         </div>
@@ -676,7 +790,7 @@ export function Resident({ info }: { info: PublicData }) {
   const heatCard = base && (
     <section className={card} aria-labelledby="heat-title">
       <h2 id="heat-title" className={title}>Hours without water</h2>
-      <p className="mb-3 text-sm text-muted-foreground">Since the last &quot;Water is here&quot; report, street by street.</p>
+      <p className="mb-3 text-sm text-muted-foreground">Since the last &quot;Water is here&quot;, per street.</p>
       <HeatMap streets={areaStreets} hoursDry={base.hoursDry} myStreetId={streetId} />
       <ul aria-hidden className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         {HEAT_LEGEND.map((b) => (
@@ -712,26 +826,43 @@ export function Resident({ info }: { info: PublicData }) {
 
   // Dashboard: 1 column on phones, 2 on tablets, 3 from 1280px.
   const overview = (
-    <div className="grid gap-4 md:grid-cols-2 lg:gap-6 xl:grid-cols-3">
-      {/* P1 passes the revealed constraint here (title, body, href); renders nothing until then. */}
-      <SurpriseCard />
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:gap-6 xl:grid-cols-3">
+      {/* Surprise card (DECISIONS #9): a new user reaches the main feature on their own. */}
+      <SurpriseCard
+        title="New here? Find your water time on your own"
+        body="Your first visit opens a 30-second tour that points at each button. Search your locality and today's CWA water window shows at once, no account needed. Tap the drop to see the tour again."
+        href="/guide"
+        cta="Open the guide"
+      />
       {!area && (
         <>
           <div className="md:col-span-2">{base ? placeCard : loading}</div>
+          {spot ? <SafeToDrink quality={quality} locality={localityName} /> : reservoirDial}
+        </>
+      )}
+      {spot && (
+        <>
+          <div className="md:col-span-2"><SupplyCard name={spot.l} /></div>
+          <RiverCard name={spot.l} lat={spot.lat} lng={spot.lng} />
+          <div className="md:col-span-2"><NoticeFeed locality={spot.l} limit={4} compact /></div>
           {reservoirDial}
         </>
       )}
-      <div className="md:col-span-2">
-        {area && !place ? (
-          loading
-        ) : (
-          <Planner place={area?.name ?? null} day={upcoming?.day ?? null} win={upcoming?.win ?? null} kind={upcoming?.kind ?? "sample"} now={now} today={todayIso} />
-        )}
-      </div>
-      <div className="flex flex-col gap-4 md:col-span-2 md:grid md:grid-cols-2 lg:gap-6 xl:col-span-1 xl:flex">
-        <ForecastCard forecast={forecast} loading={!!area && !place} today={todayIso} />
-        <QualityCard quality={quality} />
-      </div>
+      {!spot && (
+        <>
+          <div className="md:col-span-2">
+            {area && !place ? (
+              loading
+            ) : (
+              <Planner place={area?.name ?? null} day={upcoming?.day ?? null} win={upcoming?.win ?? null} kind={upcoming?.kind ?? "sample"} now={now} today={todayIso} />
+            )}
+          </div>
+          <div className="flex flex-col gap-4 md:col-span-2 md:grid md:grid-cols-2 lg:gap-6 xl:col-span-1 xl:flex">
+            <SafeToDrink quality={quality} locality={localityName} />
+            <ForecastCard forecast={forecast} loading={!!area && !place} today={todayIso} />
+          </div>
+        </>
+      )}
       {area && (
         <>
           <div className="md:col-span-2">{todayHero}</div>
@@ -743,7 +874,13 @@ export function Resident({ info }: { info: PublicData }) {
       {tankerCard}
       {area && street && reliabilityCard}
       {area && <div className="md:col-span-2">{heatCard}</div>}
-      {noticesCard}
+      {area && <RiverCard name={area.name} lat={centre?.lat ?? null} lng={centre?.lng ?? null} />}
+      {!spot && (
+        <div className="flex flex-col md:col-span-2 xl:col-span-1">
+          <NoticeFeed locality={localityName} limit={3} compact />
+          <MoreLink href={tabHref("news")}>All notices and advisories</MoreLink>
+        </div>
+      )}
       <div className="md:col-span-2 xl:col-span-3">
         <SaveWaterCard points={[...dbPoints, ...info.points.filter((p) => !dbPoints.some((d) => d.name === p.name))]} from={street ? { lat: street.lat, lng: street.lng, name: street.name } : null} />
       </div>
@@ -752,9 +889,10 @@ export function Resident({ info }: { info: PublicData }) {
 
   const week = place?.week;
   const schedule = (
-    <div className="grid gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
       <div className={col}>
         {base ? placeCard : loading}
+        {spot && <SupplyCard name={spot.l} />}
         {area && todayCard(true)}
         {area && likelyCard}
       </div>
@@ -786,30 +924,42 @@ export function Resident({ info }: { info: PublicData }) {
     </div>
   );
 
+  // Report and Request share the same first steps: locality, guest, street.
+  const gate = (what: string) => (
+    <>
+      {base ? placeCard : loading}
+      {area && !guest && (
+        <section className={`flex flex-col gap-3 ${card}`} aria-labelledby="guest-title">
+          <h2 id="guest-title" className={title}>Continue as a guest</h2>
+          <Button size="tap" onClick={() => { saveGuest(); setGuestNow(true); }}>Continue as guest</Button>
+          <Link href={`/login?mode=login&next=${encodeURIComponent(tabHref(tab))}`} className="inline-flex min-h-11 items-center justify-center gap-2 text-sm font-semibold text-primary underline underline-offset-2">
+            <LogIn aria-hidden className="size-4" /> Have an account? Log in
+          </Link>
+          <p className="text-xs text-muted-foreground">
+            Driver or CWA staff? <Link href="/login" className="text-primary underline underline-offset-2">Sign in here</Link>.
+          </p>
+        </section>
+      )}
+      {area && guest && !street && needStreet(what)}
+      {spot && (
+        <p className={`${card} text-sm`}>
+          <span className={`block ${title}`}>Not live in {spot.l} yet</span>
+          <span className="mt-1 block text-muted-foreground">
+            To {what}, we need the streets of your locality. They are in for {areas.map((a) => a.name).join(", ")}. Tap Change above to pick one.
+          </span>
+        </p>
+      )}
+    </>
+  );
+
   const reportSection = (
-    <div className="grid gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
       <div className={col}>
-        {base ? placeCard : loading}
-        {area && !guest && (
-          <section className={`flex flex-col gap-3 ${card}`} aria-labelledby="guest-title">
-            <span className="grid size-12 place-items-center rounded-full bg-primary/10 text-primary">
-              <UserRound aria-hidden className="size-6" />
-            </span>
-            <h2 id="guest-title" className={title}>Report as a guest</h2>
-            <p className="text-sm text-muted-foreground">
-              No account and no name. What you send is stored by street only, so neighbours and the tanker driver can see it. Reading the schedule, reservoirs and news never needs this.
-            </p>
-            <Button size="tap" onClick={() => { saveGuest(); setGuestNow(true); }}>Continue as guest</Button>
-            <p className="text-xs text-muted-foreground">
-              Tanker driver or CWA staff? Use the <Link href="/#staff" className="text-primary underline underline-offset-2">staff entry</Link>.
-            </p>
-          </section>
-        )}
-        {area && guest && !street && needStreet("report, call the tanker or make a complaint")}
+        {gate("report")}
         {area && guest && street && (
           <section aria-labelledby="report-title" className={`flex flex-col gap-3 ${card}`}>
-            <h2 id="report-title" className={title}>Is water running at your place now?</h2>
-            <p className="-mt-2 text-sm text-muted-foreground">One tap, for {street.name}. Your report alone does not confirm anything: it counts with your neighbours&apos;.</p>
+            <h2 id="report-title" className={title}>Water at your place now?</h2>
+            <p className="-mt-2 text-sm text-muted-foreground">For {street.name}. It counts with your neighbours&apos; reports.</p>
             <div className="grid grid-cols-2 gap-3">
               {REPORTS.map(({ type, label, Icon, style }) => (
                 <button
@@ -827,78 +977,32 @@ export function Resident({ info }: { info: PublicData }) {
             </div>
             {mine && (
               <p role="status" className={`text-sm text-muted-foreground ${enter}`}>
-                Thanks. You reported &quot;{REPORT_LABEL[mine.type]}&quot; at {hhmm(mine.at)}. You can report for this street again at {hhmm(mine.at + REPORT_LIMIT_MS)}.
+                Sent: &quot;{REPORT_LABEL[mine.type]}&quot; at {hhmm(mine.at)}. Next report from {hhmm(mine.at + REPORT_LIMIT_MS)}.
               </p>
             )}
-            {sendError === "report" && <p role="alert" className="text-sm text-red-800">Your report was not sent. Check your connection and tap again.</p>}
+            {sendError === "report" && <p role="alert" className="text-sm text-red-800">Not sent. Check your connection and tap again.</p>}
           </section>
         )}
       </div>
       {area && guest && street && (
         <div className={col}>
-          <section aria-labelledby="tanker-title" className={`flex flex-col gap-3 ${card}`}>
-            <div>
-              <h2 id="tanker-title" className={title}>Need the tanker?</h2>
-              <p className="text-sm text-muted-foreground">Free. Puts {street.name} on the driver&apos;s stop list.</p>
-            </div>
-            {request === "served" && (
-              <p role="status" className={`flex items-center gap-2 rounded-2xl bg-emerald-50 px-4 py-3 font-semibold text-emerald-900 ${enter}`}>
-                <Check aria-hidden className="size-5 shrink-0" />
-                Served. The tanker has delivered to {street.name}.
-              </p>
-            )}
-            {request === "waiting" ? (
-              <Link href={street ? `/map?street=${street.id}` : "/map"} role="status" className={`flex min-h-16 items-center gap-3 rounded-2xl bg-primary/10 px-4 py-3 text-primary ${enter}`}>
-                <Truck aria-hidden className="size-6 shrink-0" />
-                <span className="flex-1">
-                  <span className="block font-semibold">Tanker requested{litres && ` · ${litres} L`}</span>
-                  <span className="block text-sm">Pending: waiting for the driver. See it live on the map</span>
-                </span>
-                <ChevronRight aria-hidden className="size-5 shrink-0" />
-              </Link>
-            ) : (
-              <>
-                <div role="group" aria-labelledby="litres-label">
-                  <p id="litres-label" className="text-sm font-medium">How much water do you need?</p>
-                  <div className="mt-2 grid grid-cols-4 gap-2">
-                    {LITRES.map((l) => (
-                      <button
-                        key={l}
-                        type="button"
-                        aria-pressed={litres === l}
-                        onClick={() => setLitres(l)}
-                        className="h-12 rounded-full bg-muted text-sm font-semibold tabular-nums transition-[scale,background-color,color] duration-150 ease-snap hover:bg-primary/10 active:scale-[0.97] aria-pressed:bg-primary aria-pressed:text-primary-foreground"
-                      >
-                        {l} L
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {litres && (
-                  <div className={enter}>
-                    <span aria-hidden className="block h-2.5 overflow-hidden rounded-full bg-muted">
-                      <span className="block h-full rounded-full bg-primary" style={{ width: `${(litres / TANKER_L) * 100}%` }} />
-                    </span>
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      {litres} L is {Math.round((litres / TANKER_L) * 100)}% of one {TANKER_L.toLocaleString("en-GB")} L tanker (demo capacity). Ask only for what you need, so more streets get water.
-                    </p>
-                  </div>
-                )}
-                <Button size="tap" disabled={!litres} onClick={requestWater}>
-                  <Truck aria-hidden />
-                  {litres ? `Request ${litres} L` : "Choose an amount"}
-                </Button>
-              </>
-            )}
-            {sendError === "request" && <p role="alert" className="text-sm text-red-800">Your request was not sent. Check your connection and tap again.</p>}
-          </section>
-
           <section aria-labelledby="complaint-title" className={`flex flex-col gap-3 ${card}`}>
             <div>
               <h2 id="complaint-title" className={title}>Something wrong?</h2>
-              <p className="text-sm text-muted-foreground">Two taps send a complaint for {street.name} to CWA operations. No name, no message.</p>
+              <p className="text-sm text-muted-foreground">Two taps send a complaint for {street.name} to CWA.</p>
             </div>
-            {complaint === "closed" ? (
+            {!user ? (
+              <>
+                <Link
+                  href={`/login?mode=login&next=${encodeURIComponent(tabHref("report"))}`}
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-secondary px-5 text-sm font-semibold text-secondary-foreground transition-[scale] duration-150 ease-snap active:scale-[0.97]"
+                >
+                  <LogIn aria-hidden className="size-4" />
+                  {user === undefined ? "Checking your account…" : "Sign in to make a complaint"}
+                </Link>
+                <p className="text-xs text-muted-foreground">An account stops fake complaints. CWA never sees your email.</p>
+              </>
+            ) : complaint === "closed" ? (
               <Button size="tap" variant="secondary" onClick={() => setComplaint("open")}>
                 <MessageSquareWarning aria-hidden />
                 Make a complaint
@@ -922,19 +1026,103 @@ export function Resident({ info }: { info: PublicData }) {
                 Complaint sent: {COMPLAINTS.find((c) => c.category === complaint)?.label}.
               </p>
             )}
-            {sendError === "complaint" && <p role="alert" className="text-sm text-red-800">Your complaint was not sent. Check your connection and choose the category again.</p>}
+            {sendError === "complaint" && <p role="alert" className="text-sm text-red-800">Not sent. Check your connection and choose again.</p>}
+            {user && mine14 && mine14.length > 0 && (
+              <div className="border-t pt-3">
+                <p className="text-sm font-semibold">My complaints</p>
+                <ul className="mt-1 divide-y text-sm">
+                  {mine14.slice(0, 5).map((c) => (
+                    <li key={c.id} className="flex items-center justify-between gap-3 py-2">
+                      <span className="min-w-0 truncate">{COMPLAINTS.find((x) => x.category === c.category)?.label ?? c.category} · {fmtDate(c.created_at.slice(0, 10), { day: "numeric", month: "short" })}</span>
+                      <span className={`${tag} shrink-0 ${c.status === "open" ? "bg-amber-100 text-amber-950" : "bg-emerald-50 text-emerald-900"}`}>{c.status === "open" ? "Open" : "Resolved"}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </section>
         </div>
       )}
     </div>
   );
 
+  // Request: one tap, no litres (a household never chooses tank capacity; ops plans the load).
+  const requestSection = (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start lg:gap-6">
+      <div className={col}>
+        {gate("request a tanker")}
+        {area && guest && street && (
+          <section aria-labelledby="tanker-title" className={`flex flex-col gap-3 ${card}`}>
+            <div>
+              <h2 id="tanker-title" className={title}>Request a tanker</h2>
+              <p className="text-sm text-muted-foreground">Free. Adds {street.name} to the driver&apos;s stops.</p>
+            </div>
+            {request === "served" && (
+              <p role="status" className={`flex items-center gap-2 rounded-2xl bg-emerald-50 px-4 py-3 font-semibold text-emerald-900 ${enter}`}>
+                <Check aria-hidden className="size-5 shrink-0" />
+                Served on {street.name}.
+              </p>
+            )}
+            {request === "waiting" ? (
+              <Link href={`/map?street=${street.id}`} role="status" className={`flex min-h-16 items-center gap-3 rounded-2xl bg-primary/10 px-4 py-3 text-primary ${enter}`}>
+                <Truck aria-hidden className="size-6 shrink-0" />
+                <span className="flex-1">
+                  <span className="block font-semibold">Tanker requested</span>
+                  <span className="block text-sm">Waiting for the driver. See it live</span>
+                </span>
+                <ChevronRight aria-hidden className="size-5 shrink-0" />
+              </Link>
+            ) : (
+              <Button size="tap" onClick={requestWater}>
+                <Truck aria-hidden />
+                I need a tanker
+              </Button>
+            )}
+            {sendError === "request" && <p role="alert" className="text-sm text-red-800">Not sent. Check your connection and tap again.</p>}
+          </section>
+        )}
+      </div>
+      <div className={col}>
+        <Link href={street ? `/map?street=${street.id}` : "/map"} className={`flex items-center gap-3 ${card}`}>
+          <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Route aria-hidden className="size-6" /></span>
+          <span className="flex-1">
+            <span className={`block ${title}`}>Follow the tanker live</span>
+            <span className="block text-sm text-muted-foreground">The truck on the map, stop by stop.</span>
+          </span>
+          <ChevronRight aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+        </Link>
+      </div>
+    </div>
+  );
+
   const sections: Record<Tab, React.ReactNode> = {
     overview,
+    drink: (
+      <div className="flex flex-col gap-4 lg:gap-6">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.4fr_1fr] lg:items-start lg:gap-6">
+          <SafeToDrink quality={quality} locality={localityName} more={false} />
+          {centre ? <RiverCard name={localityName} lat={centre.lat} lng={centre.lng} /> : spot ? <RiverCard name={spot.l} lat={spot.lat} lng={spot.lng} /> : base ? placeCard : loading}
+        </div>
+        <DrinkingWater />
+      </div>
+    ),
     schedule,
     report: reportSection,
+    request: requestSection,
     reservoirs: <Reservoirs reservoirs={info.reservoirs} combined={info.combined} now={now} />,
-    news: <News items={info.news} locality={area?.name ?? null} />,
+    news: (
+      <div className="flex flex-col gap-4 lg:gap-6">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.4fr_1fr] lg:items-start lg:gap-6">
+          <NoticeFeed locality={localityName} />
+          <div className={col}>
+            <SafeToDrink quality={quality} locality={localityName} />
+            {centre && <RiverCard name={localityName} lat={centre.lat} lng={centre.lng} />}
+          </div>
+        </div>
+        <h2 className="mt-2 text-xl font-bold tracking-[-0.01em]">CWA announcements and timeline</h2>
+        <News items={info.news} locality={area?.name ?? null} />
+      </div>
+    ),
   };
 
   const hour = now?.getHours() ?? 9;
@@ -943,16 +1131,25 @@ export function Resident({ info }: { info: PublicData }) {
 
   return (
     <main className="mx-auto w-full max-w-md px-4 pt-5 pb-6 md:max-w-3xl lg:max-w-7xl lg:px-8 lg:pt-8">
-      <PageHeader eyebrow={`${hello}${today ? ` · ${today}` : ""}`} title={heading}>
+      <PageHeader eyebrow={`${hello}${today ? ` · ${today}` : ""}`} title={heading} logo={<OnboardingTour drop />}>
         <div className="flex flex-wrap gap-2">
-        <OnboardingTour auto />
         <Link
           href={tabHref("report")}
           className={`chip shrink-0 shadow-card ${guest ? "bg-card" : "bg-primary text-primary-foreground"}`}
         >
           <UserRound aria-hidden className="size-4" />
-          {guest ? (street ? street.name : "Guest") : "Continue as guest"}
+          {guest ? (street ? street.name : user ? "Choose your street" : "Guest") : "Continue as guest"}
         </Link>
+        {user === null && (
+          <Link href={`/login?mode=login&next=${encodeURIComponent(`/resident${tab === "overview" ? "" : `?tab=${tab}`}`)}`} className="chip shrink-0 bg-card shadow-card">
+            <LogIn aria-hidden className="size-4" /> Log in
+          </Link>
+        )}
+        {(user || guest) && (
+          <button type="button" onClick={logOut} className="chip shrink-0 bg-card shadow-card lg:hidden">
+            <LogOut aria-hidden className="size-4" /> Log out
+          </button>
+        )}
         </div>
       </PageHeader>
       <div className="mt-5 lg:mt-7">
@@ -961,11 +1158,19 @@ export function Resident({ info }: { info: PublicData }) {
             <DemoBanner onRetry={retry} />
           </div>
         )}
+        {newlyResolved.length > 0 && (
+          <div role="status" className={`mb-4 flex items-center gap-3 rounded-3xl bg-emerald-50 py-2 pr-2 pl-5 text-sm text-emerald-900 lg:mb-6 ${enter}`}>
+            <BadgeCheck aria-hidden className="size-5 shrink-0" />
+            <p className="flex-1 py-1">
+              <b>CWA resolved your complaint:</b> {newlyResolved.map((c) => COMPLAINTS.find((x) => x.category === c.category)?.label ?? c.category).join(", ")}.
+            </p>
+            <button type="button" onClick={dismissResolved} className="min-h-11 shrink-0 rounded-full bg-emerald-900 px-4 font-semibold text-emerald-50">OK</button>
+          </div>
+        )}
       </div>
       <div key={tab} className={enter}>
         {sections[tab]}
       </div>
-      <p className="surface mt-4 px-5 py-4 text-center text-xs text-muted-foreground lg:mt-6">Reports and requests are stored by street, never by house or person.</p>
     </main>
   );
 }

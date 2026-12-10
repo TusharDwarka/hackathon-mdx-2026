@@ -1,6 +1,42 @@
-# HANDOFF (p2-frontend) — P3 swap, onboarding guide, motion pass
+# HANDOFF (p2-frontend) — V5 items 1-7
 
-## Latest
+## Latest (docs/SPLIT-V5.md P2 1-7, one commit each)
+1. **Tagline** on `/`: "Know when water comes, and if it's safe to drink." Words wrap freely (fits 360 px).
+2. **Guide hint**: the drop logo (landing header, /resident and /guide headers) is the guide button. First visit: it pulses with a blue "Tap the drop for a quick guide" tip; gone after the first tap or ×. The tour no longer opens by itself; Skip stays. Keys `kotdelo.tour.landing`, `kotdelo.onboarded`.
+3. **Report / Request split**: tabs `?tab=report` (Water is here / No water + complaint) and `?tab=request` ("I need a tanker", no litres, link to the live map). Litres picker and the 1,000 L bar are gone; calls `postRequest(street.id)` (V5 shape). Phone bar keeps 5 slots: Home, Schedule, Report, Tanker (= Request tab), Notices; the sidebar has both plus the live map.
+4. **Tier chip**: "Watch" is a button; it opens "Watch = 30 to 59% full. Cuts more likely, plan ahead." + reading date + "Demo limits". Limits are read from P3's `reservoirTier`, so they follow any change there.
+5. **Tanks**: water rises to the real `level_pct` once, then the surface flows (transform only). **Loading**: one shared wave shimmer, utility `wave-load` (Skeleton uses it). Note: `tw-animate-css` already owns `.shimmer` (text effect), do not use that name.
+6. **Text cut** across Overview, Report, Request, Reservoirs, Notices (one-line search hint), Login, Landing, Guide, demo banner. One line per disclaimer.
+7. **Reminder**: button "Remind me 30 min before". Android opens Google Calendar's new-event page (the Google Calendar Android app cannot import .ics; the reminder there is the account default, 30 min unless changed). Others download the .ics with a 30 min VALARM. Small links offer the other way. Fixed: .ics lines were over 75 bytes (RFC 5545 folding), self-check now asserts it.
+
+## Not checked on a real phone (needs P1/P5)
+- I checked everything at 360 px in headless Chrome, not on a physical phone. Please tap on a real **iPhone (Safari)**: Remind me 30 min before -> the file should open in Calendar with "Add". And on **Android (Chrome)**: it should open Google Calendar with the right date and time.
+
+## Needs from others
+- P3: `postRequest(streetId)` without litres on /api/requests (V5). Today, without litres it does the legacy anon insert.
+- P4: ops/map loaders still use `animate-pulse`; `wave-load` is there if you want the same shimmer.
+
+## How to test (latest)
+1. `npm run build`, `npx eslint components app`, `npx tsx components/home/water-day.ts`.
+2. Private window at 360 px: `/` shows the new tagline and the pulsing drop tip; tap the drop -> tour; reload -> no tip.
+3. `/resident` -> pick Mock Village + Street 1, Continue as guest. Report tab: two buttons + complaint. Tanker tab: "I need a tanker" -> "Tanker requested".
+4. Overview: tap "Watch" -> explanation; Reservoirs tab: tanks fill and flow. Reduce motion: static.
+5. Overview -> Remind me 30 min before (desktop downloads `kot-delo-water-<day>.ics`).
+
+## Previous (spotlight tutorial, glossy glass, flowing water)
+### Latest then
+- **Tutorial at the start.** The tour is now a spotlight: the screen dims, the real element is lit with a pulsing ring, and a glass card says what to tap (Skip / Back / Next, step dots). Landing `/`: Welcome -> today's window -> Just browse -> Open the app (key `kotdelo.tour.landing`). Resident: Welcome -> locality -> water day -> Add to calendar -> Report tab -> Tanker tab -> Notices tab -> How it works (key `kotdelo.onboarded`). Anchors are `data-tour="..."` attributes; nav links get `nav-<tab>` automatically, the visible copy (tab bar or sidebar) is picked. The card goes on the half of the screen away from the lit element, so phones work. Replay: "Take the 30-second tour" on the landing, "How it works" on /resident and /guide.
+- **Glossy glass** (recipe from teamblackreef.com's nav): `glass` = sheen gradients + bright inner top/bottom edges + blur(20) saturate(1.8). Needs a `shadow-card`/`shadow-nav` class for the inner edges. `surface` cards are 86% white (no blur, cheap on phones) with a top sheen. Primary buttons have a gloss highlight. Reduced transparency = solid white.
+- **Water flow.** Two wave layers drift along the bottom of every screen (CSS only, transform, GPU), visible through the glass tab bar. `BottomWaves` (CTA band, tanker card, sign-in) now flows; flowing water under the landing hero.
+- **Fixed** two hydration errors: `Skeleton` was a div inside a p; gauge tick coordinates differed in the last digit between server and browser.
+
+## How to test (latest)
+1. `npm run build`, `npx eslint components app`.
+2. Private window at 390 px -> `/`: tour opens, "Show me" walks 4 lit steps, Skip closes it; reload stays closed; "Take the 30-second tour" replays.
+3. Private window -> `/resident`: 8 steps, the last 3 light the bottom tab bar on phones and the sidebar at 1440 px. Esc also closes.
+4. Bottom of any screen: waves drift behind the tab bar. Reduce motion: waves and pulse stop.
+
+## Previous (P3 swap, onboarding guide, motion pass)
 - **Swapped to P3 (water-day).** `planDay` now comes from `lib/queries.ts`. Next water + Water quality call `getForecast(areaId)` / `getWaterQuality(areaId)`; if the API is not reachable (or demo mode) the page runs P3's `computeForecast` / `computeWaterQuality` on the timetable it already has. My stand-in rules are deleted; `components/home/water-day.ts` keeps only the calendar file, step offsets and distances. Save water reads P3's `water_points` table (P4's `loadWaterPoints`) plus `data/water_points.csv` if it exists.
 - **Onboarding.** First visit to `/resident` opens a 7-step tour (native `<dialog>`, glass, Skip / Back / Next, dots). It is remembered on the phone (`kotdelo.onboarded`) and reopens with "How it works" in the header. New page `/guide` (route created by P2, inside the app shell): numbered steps for Resident, Tanker driver and CWA staff, each with a link to the screen. "How to use" is in the sidebar for every role and in the driver/ops phone bars; the landing nav has "Guide".
 - **Motion + transparency** (ideas from the reference site, our colours only): scroll progress bar, landing bar see-through at the top and frosted after 100 px, cards rise into view (`reveal`), drifting aurora behind the hero, headline words slide up, the drop bobs with water ripples, marquee band, count-up numbers, 3D tilt + light spot on cards (mouse only). Scroll effects are pure CSS scroll timelines (no JS on scroll); browsers without them just show everything. Reduced motion turns all of it off. New utilities in `app/globals.css`: `reveal`, `scroll-progress`, `bar-on-scroll`, `tilt`; helpers in `components/ui/motion.tsx` (`tilt` handlers, `CountUp`).
@@ -140,3 +176,12 @@
    - Tap "I need water": blue "Tanker requested" card, one `waiting` row in `requests`, the card opens `/map?street=<id>`. Set the row to `served`: the green "Served" line appears without a reload.
    - Tap "Make a complaint", then "Dirty water": "Complaint sent: Dirty water." and one row in `complaints` (needs `sql/v2.sql`).
 5. Turn the network off and reload `/resident`: after about 8 seconds the amber "Demo mode" banner shows with sample streets. Turn the network on, tap "Try again": the real streets come back.
+
+## 2026-11-14 � narrow-phone responsive fix
+- Changed: app/globals.css; components/home/{Resident,WaterDay,Locality,Landing}.tsx; components/ui/i18n.tsx. Nested grids now use explicit shrinkable columns; cards can shrink; reminder labels wrap with at least 48px height; water-time and landing headings scale to phone width. Landing uses a native language picker on phones to leave room for the logo and translated Start label.
+- Cause: intrinsic grid/button minimum widths expanded the 320px resident viewport to 339px; the landing header also squeezed the logo around three language buttons. No zoom lock or page-wide overflow hiding added.
+- Verified: production build, changed-file ESLint, Chromium mobile emulation at 320/360/390/430 and tablet/desktop at 768/1280 on 11 routes each. Selected Vacoas and waited for loaded data at 320px. Browser checker and screenshots are temporary local audit artifacts, with no project dependency changes.
+- Needs from others: check the deployed release on the actual affected phone; physical Safari/Android devices were not available in this session.
+- Blocked: none.
+- How to test: open /resident, choose Vacoas, inspect reminders and Schedule, then / with EN/FR/KR at 320px. Cards and controls should fit without sideways scrolling; desktop retains columns. Restart an old dev server if Tailwind classes appear stale.
+- Final first-visit check: Guide.tsx tooltip now wraps within viewport width, including longer FR/KR text. Landing header language selection checked in EN/FR/KR at 320/360/390px.

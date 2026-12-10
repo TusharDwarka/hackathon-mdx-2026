@@ -5,7 +5,7 @@
 // streets loaded yet -> demo mode on lib/mock.ts with a visible banner.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { supabase } from "@/lib/supabase";
-import { getAreas, getHoursDry, getReliability, getStreets, getTodayWindow, type Reliability, type ReportType, type Street, type Window } from "@/lib/queries";
+import { endSession, getAreas, getHoursDry, getReliability, getStreets, getTodayWindow, onAuthChange, signOut, type Place, type Reliability, type ReportType, type Street, type User, type Window } from "@/lib/queries";
 export type { ComplaintCategory } from "@/lib/queries";
 import { MOCK_AREA, MOCK_HOURS_DRY, MOCK_STREETS, MOCK_WINDOW } from "@/lib/mock";
 import type { Report } from "@/components/home/rules";
@@ -32,6 +32,27 @@ export const saveStreet = (id: number | null) => save("kotdelo.street", id === n
 // ponytail: "guest" is a local yes/no until P3's session API exists; then this asks P3 for a guest session.
 export const readGuest = () => read("kotdelo.guest") === "1";
 export const saveGuest = () => save("kotdelo.guest", "1");
+
+// Any locality of Mauritius picked in the island-wide search (V5), when it is not one of our areas with streets.
+export const readSpot = (): Place | null => {
+  try { return JSON.parse(read("kotdelo.place") ?? "null"); } catch { return null; }
+};
+export const saveSpot = (p: Place | null) => save("kotdelo.place", p && JSON.stringify(p));
+
+// ---------- account (V5): undefined while loading, null = not signed in ----------
+export function useUser(): User | null | undefined {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  useEffect(() => onAuthChange(setUser), []);
+  return user;
+}
+/** Log out of everything on this phone: the account, the guest/driver/ops session and the chosen role. */
+export async function logOut() {
+  await Promise.allSettled([signOut(), endSession()]);
+  for (const k of ["kotdelo.role", "kotdelo.guest", "kotdelo.driver.round"]) save(k, null);
+  window.location.href = "/login";
+}
+/** Only same-site paths, so ?next= can never send someone to another site. */
+export const safeNext = (next: string | null | undefined) => (next && next.startsWith("/") && !next.startsWith("//") ? next : null);
 
 // ---------- one report per street per 30 minutes (this phone only, no device id is sent) ----------
 export const REPORT_LIMIT_MS = 30 * 60_000;
@@ -175,14 +196,14 @@ export const daysOld = (iso: string, now: Date) => Math.floor((now.getTime() - n
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function Skeleton({ className }: { className: string }) {
-  return <div className={`animate-pulse rounded-lg bg-muted motion-reduce:animate-none ${className}`} />;
+  return <span aria-hidden className={`wave-load block rounded-lg ${className}`} />; // span: it sits inside <p> too
 }
 
 /** Shown in demo mode. Not a dead end: "Try again" asks the database once more. */
 export function DemoBanner({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="flex items-center gap-3 rounded-3xl bg-amber-100 py-2 pr-2 pl-5 text-sm text-amber-950">
-      <p className="flex-1 py-1">Demo mode: sample data. The database did not answer, or the timetable is not loaded yet.</p>
+      <p className="flex-1 py-1">Demo mode: sample data. The database did not answer.</p>
       <button type="button" onClick={onRetry} className="min-h-12 shrink-0 rounded-full bg-amber-950 px-4 font-semibold text-amber-50 transition-[scale] duration-150 ease-snap active:scale-[0.97]">
         Try again
       </button>

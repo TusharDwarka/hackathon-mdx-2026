@@ -4,7 +4,7 @@
 // Data comes from components/home/public-data.ts (P5's CSVs, read at build time).
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronRight, ExternalLink, Search, ShieldQuestion } from "lucide-react";
+import { ChevronRight, ExternalLink, Search } from "lucide-react";
 import type { NewsItem, Reading } from "@/components/home/public-data";
 import { daysOld, fmtDate } from "@/components/home/shared";
 import { LevelTank } from "@/components/ui/level-tank";
@@ -65,10 +65,8 @@ export function Reservoirs({ reservoirs, combined, now }: { reservoirs: Reading[
     <div className="flex flex-col gap-4 lg:gap-6">
       <section className="surface p-5" aria-labelledby="res-title">
         <h2 id="res-title" className={title}>Reservoirs</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          The latest published fill level of each of the seven reservoirs, with its date and source. A fill level is stored water, not what reaches your tap, and it never tells whether water is safe to drink.
-        </p>
-        <p className="mt-2 text-xs text-muted-foreground">Tank colour: blue normal (60%+), amber watch (30 to 60%), red critical (under 30%). Dashed lines mark 30% and 20%. Demo thresholds, not official CWA levels.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Latest level, with date and source.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Blue normal, amber watch, red critical.</p>
         <SearchBox label="Search a reservoir" value={q} onChange={setQ} placeholder="e.g. Midlands" />
       </section>
       {shown.length ? (
@@ -77,7 +75,7 @@ export function Reservoirs({ reservoirs, combined, now }: { reservoirs: Reading[
             <li key={r.name} className="surface flex flex-col p-4 sm:p-5">
               <LevelTank name={r.name} pct={r.pct} day={r.date} />
               {r.pct === null ? (
-                <p className="mt-2 text-center text-xs text-muted-foreground">Not in our sources yet. Kot Delo? does not guess a number.</p>
+                <p className="mt-2 text-center text-xs text-muted-foreground">No reading in our sources yet.</p>
               ) : (
                 <>
                   <ReadingDate r={r} now={now} />
@@ -92,7 +90,7 @@ export function Reservoirs({ reservoirs, combined, now }: { reservoirs: Reading[
         </ul>
       ) : (
         <p role="status" className="surface p-5 text-sm">
-          No reservoir matches &quot;{q}&quot;. The seven are {reservoirs.map((r) => r.name).join(", ")}.
+          No reservoir matches &quot;{q}&quot;.
         </p>
       )}
       {combined?.pct != null && combined.date && (
@@ -110,28 +108,17 @@ export function News({ items, locality }: { items: NewsItem[]; locality: string 
   const district = locality ? DISTRICT[locality] : undefined;
   const shown = items.filter((i) => fold(`${i.title} ${i.areas ?? ""} ${i.kind}`).includes(fold(q)));
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr] lg:items-start lg:gap-6">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.4fr] lg:items-start lg:gap-6">
       <div className="flex flex-col gap-4 lg:sticky lg:top-8 lg:gap-6">
         <section className="surface p-5" aria-labelledby="news-title">
-          <h2 id="news-title" className={title}>News and CWA notices</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Dated notices and news from public sources, newest first. This is not a live outage feed: open the source to check whether a notice still applies.
-          </p>
+          <h2 id="news-title" className={title}>CWA notices and news</h2>
           <SearchBox label="Search a place or topic" value={q} onChange={setQ} placeholder="e.g. Moka, borehole" />
+          <p className="mt-2 text-xs text-muted-foreground">Newest first.</p>
           {district && (
             <button type="button" onClick={() => setQ(district)} className="chip mt-3 min-h-11 bg-primary/10 text-primary">
               Notices for {district}, where {locality} is
             </button>
           )}
-        </section>
-        <section className="surface p-5" aria-labelledby="advisory-title">
-          <h2 id="advisory-title" className="flex items-center gap-2 font-semibold">
-            <ShieldQuestion aria-hidden className="size-5 text-primary" />
-            Water-quality advisory{locality && ` for ${locality}`}
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            No verified local advisory available. That does not mean the water is safe or unsafe: Kot Delo? never judges drinking water. Follow official CWA and Ministry of Health notices.
-          </p>
         </section>
       </div>
       {shown.length ? (
@@ -143,13 +130,13 @@ export function News({ items, locality }: { items: NewsItem[]; locality: string 
                 {i.areas ? "Effective" : "Dated"} {fmtDate(i.date, long)}
               </p>
               <p className="mt-2 font-semibold first-letter:uppercase">{i.title}</p>
-              {i.areas && <p className="mt-1 text-sm text-muted-foreground">Areas: {i.areas}. The source gives no end date here.</p>}
+              {i.areas && <p className="mt-1 text-sm text-muted-foreground">Areas: {i.areas}. No end date given.</p>}
               <Source url={i.source_url} />
             </li>
           ))}
         </ol>
       ) : (
-        <p role="status" className="surface p-5 text-sm">Nothing matches &quot;{q}&quot;. Try a district name, such as Moka or Plaines-Wilhems.</p>
+        <p role="status" className="surface p-5 text-sm">Nothing matches &quot;{q}&quot;. Try a district, e.g. Moka.</p>
       )}
     </div>
   );
