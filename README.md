@@ -1,6 +1,8 @@
 # Kot Delo? — Hackathon MDX 2026 (theme: Live Better)
 
-> Status (Fri 13 Nov, evening): **V1 built and live on Vercel** (Home, Map, Driver merged). **V2 in progress**: landing, resident, operations screens and the reservoir level. Real CWA timetable, streets and reservoir levels are in `data/`. Loading them into Supabase is a separate step.
+> **Live website: https://modelo.dwarkatusharsingh1.workers.dev** (Cloudflare Workers). Pages: `/` landing, `/resident`, `/map`, `/driver`, `/ops`, `/guide`. Staff demo codes: `demo-driver`, `demo-ops`.
+>
+> If the Supabase database is unreachable, the app shows "Demo mode: sample data" instead of breaking.
 
 ## Problem
 During CWA water rationing, households in Vacoas (La Caverne neighbourhood), Mauritius, don't know when water will really come or when the tanker truck will arrive. Since 10 October 2026 the CWA supplies Vacoas only every second day, 03:00–08:00.
@@ -43,7 +45,7 @@ All collected Fri 13 Nov 2026.
 - **Demo data:** seeded reports flagged `is_demo = true` in the database (see "What is demo, not real"). They are NOT real neighbour reports.
 
 ## Stack
-Next.js App Router + TypeScript + Tailwind + shadcn/ui · Supabase (Postgres + Realtime) · Leaflet + OpenStreetMap · Vercel. Mobile-first (390px). The tanker is tracked by the driver's phone (`/driver`, geolocation + Wake Lock), not hardware.
+Next.js App Router + TypeScript + Tailwind + shadcn/ui · Supabase (Postgres + Realtime) · Leaflet + OpenStreetMap · Cloudflare Workers (via OpenNext). Mobile-first (390px), adapts to tablet and desktop (sidebar from 1024px). The tanker is tracked by the driver's phone (`/driver`, geolocation + Wake Lock), not hardware.
 
 ## AI tools used
 - Claude Code (Anthropic) — planning, code generation, review
@@ -63,6 +65,14 @@ Reports, requests and complaints are stored by street, never by house or person.
 3. In Supabase, open the SQL Editor and run `sql/schema.sql`, then `sql/v2.sql`.
 4. `npm run load-data` loads the CSVs from `data/`. `npm run seed-demo` adds the demo reports.
 5. `npm run dev`, then open http://localhost:3000
+
+## Deploy (Cloudflare)
+1. `npx wrangler login` (once).
+2. `npm run preview` builds and runs the app locally on the Workers runtime (http://localhost:8787). It needs a `.dev.vars` file with the same keys as `.env.local` (git-ignored).
+3. `npm run deploy` builds and publishes to https://modelo.dwarkatusharsingh1.workers.dev. The `NEXT_PUBLIC_*` keys are baked in at build time from `.env.local`.
+4. Server-only secrets, set once: `npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY`. Optional: `DRIVER_ACCESS_CODE` and `OPS_ACCESS_CODE` (without them the demo codes work, because `wrangler.jsonc` sets `KD_DEMO_ACCESS=1`).
+
+Config: `wrangler.jsonc` (worker name `modelo`) and `open-next.config.ts`. Pre-rendered pages are served from the build output, because `/` and `/resident` read `data/*.csv` at build time and Workers have no filesystem.
 
 ## Team
 See `team/` for per-person notes, `docs/DECISIONS.md` for decisions and times, `docs/PLAYBOOK.md` for how we work.
