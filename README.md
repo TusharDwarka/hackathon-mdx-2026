@@ -1,6 +1,6 @@
 # Kot Delo? — Hackathon MDX 2026 (theme: Live Better)
 
-> **Live website: https://modelo.dwarkatusharsingh1.workers.dev** (Cloudflare Workers). Pages: `/` landing, `/resident`, `/map`, `/driver`, `/ops`, `/guide`. Staff demo codes: `demo-driver`, `demo-ops`.
+> **Live website: https://modrwa.pages.dev** (Cloudflare; also https://modelo.dwarkatusharsingh1.workers.dev). Pages: `/` landing, `/resident`, `/map`, `/driver`, `/ops`, `/guide`. Staff demo codes: `demo-driver`, `demo-ops`.
 >
 > If the Supabase database is unreachable, the app shows "Demo mode: sample data" instead of breaking.
 
@@ -71,6 +71,7 @@ Reports, requests and complaints are stored by street, never by house or person.
 2. `npm run preview` builds and runs the app locally on the Workers runtime (http://localhost:8787). It needs a `.dev.vars` file with the same keys as `.env.local` (git-ignored).
 3. `npm run deploy` builds and publishes to https://modelo.dwarkatusharsingh1.workers.dev. The `NEXT_PUBLIC_*` keys are baked in at build time from `.env.local`.
 4. Server-only secrets, set once: `npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY`. Optional: `DRIVER_ACCESS_CODE` and `OPS_ACCESS_CODE` (without them the demo codes work, because `wrangler.jsonc` sets `KD_DEMO_ACCESS=1`).
+5. https://modrwa.pages.dev is a Cloudflare Pages front door (`cloudflare-pages/`) that hands every request to the `modelo` worker, so `npm run deploy` updates it too. Only if `cloudflare-pages/` changes: `cd cloudflare-pages && npx wrangler pages deploy --branch main`.
 
 Config: `wrangler.jsonc` (worker name `modelo`) and `open-next.config.ts`. Pre-rendered pages are served from the build output, because `/` and `/resident` read `data/*.csv` at build time and Workers have no filesystem.
 
